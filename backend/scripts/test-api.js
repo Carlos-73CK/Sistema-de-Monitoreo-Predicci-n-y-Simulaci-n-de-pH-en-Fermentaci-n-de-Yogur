@@ -13,6 +13,10 @@
  * 7. GET /api/ai/trials/:loteId/export?formato=json (exportación JSON)
  */
 
+process.env.ALLOW_DEV_RESET_TOKEN = 'true';
+process.env.SQLITE_DB_PATH = ':memory:';
+process.env.DATABASE_URL = '';
+
 const assert = require('node:assert');
 const path = require('path');
 const app = require('../src/app');
@@ -346,10 +350,13 @@ async function runTests() {
       }),
     });
 
-    // Registrar una lectura de prueba adicional
+    // Registrar una lectura de prueba adicional (requiere JWT)
     await fetch(`${baseUrl}/api/ai/trials/${testLoteId}/readings`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+      },
       body: JSON.stringify({
         tiempo_minutos: 60,
         ph: 5.80,
@@ -630,18 +637,20 @@ async function runTests() {
       }
     });
 
-    // --- TEST 15: Historial de Predicciones y Bitácora de Auditoría (autenticada y sin exponer secretos) ---
-    await testCase('GET /api/ai/simulations y GET /api/ai/audit registran historial sin exponer contraseñas ni tokens', async () => {
-      const simRes = await fetch(`${baseUrl}/api/ai/simulations`);
+    // --- TEST 15: Historial de Predicciones y Bitácora de Auditoría (protegidos por JWT + RBAC y sin secretos) ---
+    await testCase('GET /api/ai/simulations y GET /api/ai/audit exigen JWT y registran historial sin exponer secretos', async () => {
+      const unauthAudit = await fetch(`${baseUrl}/api/ai/audit`);
+      assert.strictEqual(unauthAudit.status, 401, 'GET /api/ai/audit sin token debe devolver 401');
+
+      const unauthUsers = await fetch(`${baseUrl}/api/v1/auth/usuarios`);
+      assert.strictEqual(unauthUsers.status, 401, 'GET /api/v1/auth/usuarios sin token debe devolver 401');
+
+      const simRes = await fetch(`${baseUrl}/api/ai/simulations`, {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
       assert.strictEqual(simRes.status, 200);
       const simBody = await simRes.json();
       assert.ok(Array.isArray(simBody.data.historial) && simBody.data.historial.length > 0);
-
-      // Verificar que endpoints sensibles exijan autenticación (401 sin token)
-      const auditUnauth = await fetch(`${baseUrl}/api/ai/audit`);
-      assert.strictEqual(auditUnauth.status, 401, 'GET /api/ai/audit debe exigir autenticación');
-      const usuariosUnauth = await fetch(`${baseUrl}/api/v1/auth/usuarios`);
-      assert.strictEqual(usuariosUnauth.status, 401, 'GET /api/v1/auth/usuarios debe exigir autenticación');
 
       const auditRes = await fetch(`${baseUrl}/api/ai/audit`, {
         headers: { Authorization: `Bearer ${authToken}` },
@@ -766,6 +775,95 @@ async function runTests() {
       assert.strictEqual(delA.status, 200, 'Usuario A sí debe poder eliminar su propio lote');
     });
 
+    // --- TEST 15.2: Protección de Lotes Científicos de Referencia (403) y Duplicados (409) ---
+    await testCase('Protección OWASP: 403 al intentar borrar lote de referencia y 409 al duplicar lote', async () => {
+      const delRef = await fetch(`${baseUrl}/api/ai/trials/LOTE-CHV-42-7.5`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      assert.strictEqual(delRef.status, 403, `Borrar lote de referencia debe devolver 403 (obtenido: ${delRef.status})`);
+
+      const dupRes = await fetch(`${baseUrl}/api/ai/trials`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          lote_id: testLoteId,
+          temperatura_c: 42.0,
+          masa_inoculo_g: 18.75,
+          volumen_ml: 250,
+        }),
+      });
+      assert.strictEqual(dupRes.status, 409, `Crear lote duplicado debe devolver 409 (obtenido: ${dupRes.status})`);
+    });
+
+    // --- TEST 15.3: Regresión de Auditoría P0+P1 (Anti-DoS intervalo, bypass mis_ensayos, Mass Assignment y RBAC feedback) ---
+    await testCase('Auditoría P0+P1: bloquea DoS intervalo_minutos=-1, bypass mis_ensayos sin JWT y feedback de estudiante (403)', async () => {
+      // 1. Anti-DoS en /api/ai/simulate
+      const dosRes = await fetch(`${baseUrl}/api/ai/simulate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          temperatura_c: 42,
+          masa_inoculo_g: 18.75,
+          volumen_ml: 250,
+          intervalo_minutos: -1,
+        }),
+      });
+      assert.strictEqual(dosRes.status, 400, `intervalo_minutos=-1 debe responder 400 (obtenido: ${dosRes.status})`);
+
+      // 2. Bypass mis_ensayos=true sin JWT
+      const bypassRes = await fetch(`${baseUrl}/api/ai/trials?mis_ensayos=true&usuario_email=carlos.delgado@uleam.edu.ec`);
+      assert.strictEqual(bypassRes.status, 401, `mis_ensayos=true sin JWT debe responder 401 (obtenido: ${bypassRes.status})`);
+
+      // 3. Mass Assignment bloqueado (no puede marcar es_referencia_cientifica: true)
+      const maRes = await fetch(`${baseUrl}/api/ai/trials/${encodeURIComponent(testLoteId)}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          es_referencia_cientifica: true,
+          diagnostico: 'Verificación anti mass-assignment',
+        }),
+      });
+      assert.strictEqual(maRes.status, 200);
+      const maBody = await maRes.json();
+      assert.strictEqual(maBody.data.trial.es_referencia_cientifica, false, 'es_referencia_cientifica no debe poder alterarse por PUT');
+
+      // 4. RBAC en POST /api/ai/feedback (estudiante -> 403)
+      const estLogin = await fetch(`${baseUrl}/api/v1/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'estudiante@uleam.edu.ec', password: 'estudiante2026' }),
+      });
+      assert.strictEqual(estLogin.status, 200);
+      const estToken = (await estLogin.json()).data.token;
+
+      const fbRes = await fetch(`${baseUrl}/api/ai/feedback`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${estToken}`,
+        },
+        body: JSON.stringify({
+          lote_id: 'LOTE-FB-EST',
+          temperatura_c: 42,
+          masa_inoculo_g: 18.75,
+          volumen_ml: 250,
+          viscosidad_final: 2500,
+          lecturas: [
+            { tiempo_minutos: 0, ph: 6.25, temperatura: 42 },
+            { tiempo_minutos: 120, ph: 5.5, temperatura: 42 },
+          ],
+        }),
+      });
+      assert.strictEqual(fbRes.status, 403, `POST /api/ai/feedback como estudiante debe responder 403 (obtenido: ${fbRes.status})`);
+    });
+
     // --- TEST 16: Verificación de Entregables SQL de Neon PostgreSQL ---
     await testCase('Verificar existencia e integridad de neon_schema.sql, neon_seeds.sql, neon_views.sql y NEON_SETUP.md', async () => {
       const fs = require('fs');
@@ -790,13 +888,13 @@ async function runTests() {
     // Limpiar registros efímeros creados durante la suite de pruebas y cerrar pool PostgreSQL
     try {
       const { db } = require('../src/ai/sqliteStore');
-      db.prepare(`DELETE FROM usuarios WHERE correo LIKE 'bruteforce.%' OR correo LIKE 'investigador.1794%' OR correo LIKE 'privacidad.%'`).run();
+      db.prepare(`DELETE FROM usuarios WHERE correo LIKE 'bruteforce.%' OR correo LIKE 'investigador.%' OR correo LIKE 'privacidad.%'`).run();
       db.prepare(`DELETE FROM ensayos_laboratorio WHERE lote_id LIKE 'LOTE-TEST-SUITE-%' OR lote_id LIKE 'LOTE-CICLO-%' OR lote_id LIKE 'LOTE-PRIV-%'`).run();
       db.prepare(`DELETE FROM predicciones_historial WHERE lote_id LIKE 'LOTE-TEST-SUITE-%' OR lote_id LIKE 'LOTE-CICLO-%' OR lote_id LIKE 'LOTE-PRIV-%'`).run();
       if (pool && pool.isNeonConfigured && pool.isNeonConfigured()) {
         await pool.query(`DELETE FROM ensayos WHERE codigo LIKE 'LOTE-TEST-SUITE-%' OR codigo LIKE 'LOTE-CICLO-%' OR codigo LIKE 'LOTE-PRIV-%'`);
         await pool.query(`DELETE FROM predicciones WHERE lote_codigo LIKE 'LOTE-TEST-SUITE-%' OR lote_codigo LIKE 'LOTE-CICLO-%' OR lote_codigo LIKE 'LOTE-PRIV-%'`);
-        await pool.query(`DELETE FROM usuarios WHERE email LIKE 'bruteforce.%' OR email LIKE 'investigador.1794%' OR email LIKE 'privacidad.%'`);
+        await pool.query(`DELETE FROM usuarios WHERE email LIKE 'bruteforce.%' OR email LIKE 'investigador.%' OR email LIKE 'privacidad.%'`);
       }
       if (pool && typeof pool.end === 'function') {
         await pool.end();
