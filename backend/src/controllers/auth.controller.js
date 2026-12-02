@@ -161,9 +161,9 @@ const getPerfil = (req, res) => {
  * @param {import('express').Request} _req
  * @param {import('express').Response} res
  */
-const getUsuariosDisponibles = (_req, res, next) => {
+const getUsuariosDisponibles = async (_req, res, next) => {
   try {
-    const usuarios = authService.listarUsuarios();
+    const usuarios = await authService.listarUsuarios();
     return res.status(200).json({
       success: true,
       data: {

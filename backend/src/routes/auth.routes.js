@@ -8,7 +8,7 @@ const {
   getPerfil,
   getUsuariosDisponibles,
 } = require('../controllers/auth.controller');
-const { authenticateToken } = require('../middlewares/auth.middleware');
+const { authenticateToken, requireRole } = require('../middlewares/auth.middleware');
 
 const router = express.Router();
 
@@ -25,11 +25,30 @@ const authLimiter = rateLimit({
   },
 });
 
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 25,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    data: null,
+    message: 'Demasiados intentos de autenticación. Intente nuevamente en 15 minutos.',
+    error: 'RATE_LIMIT_EXCEEDED',
+  },
+});
+
 router.post('/register', authLimiter, register);
-router.post('/login', authLimiter, login);
-router.post('/forgot-password', authLimiter, forgotPassword);
-router.post('/reset-password', authLimiter, resetPassword);
+router.post('/login', loginLimiter, login);
+router.post('/forgot-password', loginLimiter, forgotPassword);
+router.post('/reset-password', loginLimiter, resetPassword);
 router.get('/perfil', authLimiter, authenticateToken, getPerfil);
-router.get('/usuarios', authLimiter, authenticateToken, getUsuariosDisponibles);
+router.get(
+  '/usuarios',
+  authLimiter,
+  authenticateToken,
+  requireRole('admin', 'administrador', 'investigador', 'docente'),
+  getUsuariosDisponibles
+);
 
 module.exports = router;

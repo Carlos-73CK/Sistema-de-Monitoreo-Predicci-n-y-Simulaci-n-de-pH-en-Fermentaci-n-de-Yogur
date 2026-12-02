@@ -15,6 +15,7 @@
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const { getJwtSecret } = require('../middlewares/auth.middleware');
 const {
   crearUsuario,
   buscarPorEmail,
@@ -29,7 +30,6 @@ const {
   listarTodos,
 } = require('../repositories/usuario.repository');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'prediyogur_super_secret_key_2026';
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '7d';
 
 // Catálogo de contraseñas comunes y predecibles (OWASP Password Storage & Authentication)
@@ -65,12 +65,14 @@ const PASSWORDS_COMUNES = new Set([
 ]);
 
 /**
- * Validador de formato de correo electrónico
+ * Validador estricto de formato de correo electrónico (alineado con Neon chk_usuario_email_valido)
  */
 function esEmailValido(correo) {
   if (!correo || typeof correo !== 'string') return false;
-  const regex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-  return regex.test(correo.trim());
+  const clean = correo.trim();
+  if (clean.endsWith('.') || clean.includes('..')) return false;
+  const regex = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+  return regex.test(clean);
 }
 
 /**
@@ -188,13 +190,12 @@ async function registrarUsuario(datos = {}) {
     errores.push('Debe aceptar el aviso de privacidad y términos correspondientes (LOPDP Ecuador).');
   }
 
-  // 8. Control de Roles: El usuario NO puede asignarse rol administrativo
+  // 8. Control de Roles (OWASP A01): Todo autorregistro público inicia con privilegio mínimo ('estudiante')
   const rolSolicitado = String(rol || 'estudiante').trim().toLowerCase();
   if (rolSolicitado.includes('admin')) {
     errores.push('No está permitido asignarse privilegios administrativos en el registro.');
   }
-  const rolesValidos = ['estudiante', 'investigador', 'docente', 'usuario'];
-  const rolFinal = rolesValidos.includes(rolSolicitado) ? rolSolicitado : 'estudiante';
+  const rolFinal = 'estudiante';
 
   if (errores.length > 0) {
     const error = new Error(errores[0]);
@@ -245,7 +246,7 @@ async function registrarUsuario(datos = {}) {
     nombre: nuevoUsuario.nombre,
     apellidos: nuevoUsuario.apellidos,
   };
-  const token = jwt.sign(payload, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
+  const token = jwt.sign(payload, getJwtSecret(), { expiresIn: JWT_EXPIRES_IN });
 
   return {
     token,
@@ -341,7 +342,7 @@ async function autenticarUsuario({ identificador, email, username, password }) {
     nombre: usuario.nombre,
     apellidos: usuario.apellidos || '',
   };
-  const token = jwt.sign(payload, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
+  const token = jwt.sign(payload, getJwtSecret(), { expiresIn: JWT_EXPIRES_IN });
 
   return {
     token,
@@ -377,13 +378,15 @@ async function solicitarRecuperacionPassword(emailOIdentificador) {
     }
   }
 
-  const isDev = process.env.NODE_ENV !== 'production';
+  // Recuperación directa habilitada (flujo correo -> nueva contraseña) salvo desactivación explícita
+  const disableDirectReset = String(process.env.DISABLE_DIRECT_RESET || '').toLowerCase() === 'true';
 
   return {
     success: true,
-    message: 'Si el correo electrónico ingresado está registrado, recibirá las instrucciones para restablecer su contraseña.',
-    // En entorno de producción se omite por completo por seguridad (CWE-640); en desarrollo local agiliza pruebas sin servidor SMTP
-    dev_token: isDev ? devToken : undefined,
+    message: devToken
+      ? 'Correo verificado. Ingrese su nueva contraseña para restablecer el acceso.'
+      : 'Si el correo electrónico ingresado está registrado, recibirá las instrucciones para restablecer su contraseña.',
+    dev_token: !disableDirectReset && devToken ? devToken : undefined,
   };
 }
 
@@ -454,10 +457,10 @@ function listarUsuarios() {
 }
 
 /**
- * Obtiene el perfil de un usuario por su ID
+ * Obtiene el perfil de un usuario por su ID numérico o UUID
  */
 async function obtenerPerfilPorId(id) {
-  return buscarPorId(Number(id));
+  return buscarPorId(id);
 }
 
 module.exports = {

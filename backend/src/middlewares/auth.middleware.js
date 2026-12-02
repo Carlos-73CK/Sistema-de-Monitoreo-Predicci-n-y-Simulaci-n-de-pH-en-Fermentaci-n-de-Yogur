@@ -1,4 +1,44 @@
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
+
+const INSECURE_DEFAULT_SECRETS = new Set([
+  'prediyogur_super_secret_key_2026',
+  'supersecreto_jwt_prediyogur',
+  'REEMPLAZAR_CON_SECRETO_ALEATORIO_64_CHARS',
+  'REEMPLAZAR_CON_SECRETO_ALEATORIO_DE_AL_MENOS_32_CARACTERES',
+  '',
+]);
+
+let ephemeralDevSecret = null;
+
+/**
+ * Obtiene y valida el secreto JWT del entorno.
+ * En producción aborta si falta o usa un valor inseguro por defecto.
+ */
+const getJwtSecret = () => {
+  const secret = (process.env.JWT_SECRET || '').trim();
+  const isProduction = process.env.NODE_ENV === 'production';
+  const looksPlaceholder = /^(REEMPLAZAR|CHANGEME|REPLACE_ME|YOUR_SECRET)/i.test(secret);
+
+  if (isProduction && (!secret || INSECURE_DEFAULT_SECRETS.has(secret) || looksPlaceholder || secret.length < 32)) {
+    const err = new Error(
+      'CONFIG_ERROR: JWT_SECRET obligatorio (mín. 32 caracteres aleatorios) no configurado en producción.'
+    );
+    err.statusCode = 500;
+    err.errorCode = 'CONFIG_ERROR';
+    throw err;
+  }
+
+  if (!secret) {
+    if (!ephemeralDevSecret) {
+      ephemeralDevSecret = crypto.randomBytes(32).toString('hex');
+      console.warn('⚠️ [SEGURIDAD] JWT_SECRET no definido en .env; usando clave efímera aleatoria solo para desarrollo local.');
+    }
+    return ephemeralDevSecret;
+  }
+
+  return secret;
+};
 
 /**
  * Middleware de autenticación mediante JWT (JSON Web Token) para PrediYogur.
@@ -28,39 +68,9 @@ const authenticateToken = (req, res, next) => {
     });
   }
 
-  // Soporte directo exclusivo para entornos de pruebas y demostraciones locales (PROHIBIDO EN PRODUCCIÓN)
-  const isDevEnvironment = process.env.NODE_ENV !== 'production';
-  if (isDevEnvironment && (token === 'dev_token_uleam_2026' || token === 'demo_token')) {
-    req.user = {
-      id: 1,
-      rol: 'investigador',
-      email: 'investigador@uleam.edu.ec',
-      nombre: 'Dr. Stalin Santacruz (Demo)',
-    };
-    return next();
-  }
-
   try {
-    if (process.env.NODE_ENV === 'production' && (!process.env.JWT_SECRET || process.env.JWT_SECRET === 'prediyogur_super_secret_key_2026')) {
-      console.warn('⚠️ [ALERTA DE SEGURIDAD] JWT_SECRET inseguro o por defecto detectado en producción.');
-    }
-    const secret = process.env.JWT_SECRET || 'prediyogur_super_secret_key_2026';
-    let decoded;
-
-    try {
-      decoded = jwt.verify(token, secret);
-    } catch (err) {
-      // Soporte de compatibilidad con clave por defecto previa si JWT_SECRET no está en process.env
-      if (!process.env.JWT_SECRET && err.name === 'JsonWebTokenError') {
-        try {
-          decoded = jwt.verify(token, 'supersecreto_jwt_prediyogur');
-        } catch (_) {
-          throw err;
-        }
-      } else {
-        throw err;
-      }
-    }
+    const secret = getJwtSecret();
+    const decoded = jwt.verify(token, secret, { algorithms: ['HS256'] });
 
     // Inyectar el payload decodificado en req.user garantizando { id, rol, email }
     req.user = {
@@ -72,6 +82,9 @@ const authenticateToken = (req, res, next) => {
 
     return next();
   } catch (error) {
+    if (error.errorCode === 'CONFIG_ERROR') {
+      return next(error);
+    }
     return res.status(401).json({
       success: false,
       message: 'Sesión inválida o expirada.',
@@ -114,4 +127,5 @@ const requireRole = (...rolesPermitidos) => {
 module.exports = {
   authenticateToken,
   requireRole,
+  getJwtSecret,
 };

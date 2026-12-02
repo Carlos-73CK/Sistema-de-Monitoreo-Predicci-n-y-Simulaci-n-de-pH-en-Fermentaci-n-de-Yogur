@@ -1,6 +1,6 @@
 const express = require('express');
 const rateLimit = require('express-rate-limit');
-const { authenticateToken } = require('../middlewares/auth.middleware');
+const { authenticateToken, requireRole } = require('../middlewares/auth.middleware');
 const {
   getModelMetrics,
   getExperimentalDataset,
@@ -14,6 +14,7 @@ const {
   createTrial,
   updateTrial,
   archiveTrial,
+  finalizeTrial,
   addTrialReading,
   deleteTrial,
   deleteTrialReading,
@@ -52,26 +53,37 @@ router.post('/recalibrate', recalibrateDynamicTrajectory);
 
 // Gestión y Persistencia de Ensayos Experimentales de Laboratorio (SQLite + Neon)
 router.get('/trials', listTrials);
-router.post('/trials', createTrial);
+router.post('/trials', authenticateToken, createTrial);
 router.get('/trials/:loteId/export', exportTrialData);
 router.get('/trials/:loteId/report.pdf', (req, res, next) => {
   req.query.formato = 'pdf';
   return exportTrialData(req, res, next);
 });
 router.get('/trials/:loteId', getTrial);
-router.put('/trials/:loteId', updateTrial);
-router.patch('/trials/:loteId/archive', archiveTrial);
-router.post('/trials/:loteId/readings', addTrialReading);
+router.put('/trials/:loteId', authenticateToken, updateTrial);
+router.patch('/trials/:loteId/archive', authenticateToken, archiveTrial);
+router.patch('/trials/:loteId/finalize', authenticateToken, finalizeTrial);
+router.post('/trials/:loteId/readings', authenticateToken, addTrialReading);
 
-// Eliminación y depuración de muestras protegidas por autenticación
+// Eliminación y depuración de muestras protegidas por autenticación y ownership
 router.delete('/trials/:loteId/readings/:min', authenticateToken, deleteTrialReading);
 router.delete('/trials/:loteId', authenticateToken, deleteTrial);
 
-// Historial de simulaciones y bitácora de auditoría (auditoría protegida con JWT)
-router.get('/simulations', getSavedSimulations);
-router.get('/audit', authenticateToken, getAuditLogs);
+// Historial de simulaciones y bitácora de auditoría
+router.get('/simulations', authenticateToken, getSavedSimulations);
+router.get(
+  '/audit',
+  authenticateToken,
+  requireRole('admin', 'administrador', 'investigador', 'docente'),
+  getAuditLogs
+);
 
-// Feedback Loop: Enriquecimiento dinámico del dataset (requiere usuario autenticado)
-router.post('/feedback', authenticateToken, submitFeedbackBatch);
+// Feedback Loop: Enriquecimiento dinámico del dataset (restringido a roles docentes/investigadores/admin)
+router.post(
+  '/feedback',
+  authenticateToken,
+  requireRole('admin', 'administrador', 'investigador', 'docente'),
+  submitFeedbackBatch
+);
 
 module.exports = router;

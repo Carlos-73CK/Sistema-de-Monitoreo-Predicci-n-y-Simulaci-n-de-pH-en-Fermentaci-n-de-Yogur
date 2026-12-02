@@ -137,9 +137,9 @@ const swaggerDocument = {
                 type: 'object',
                 required: ['password'],
                 properties: {
-                  identificador: { type: 'string', example: 'carlos.delgado' },
-                  email: { type: 'string', example: 'carlos.delgado@uleam.edu.ec' },
-                  password: { type: 'string', example: 'carlos2026' },
+                  identificador: { type: 'string', example: 'usuario.uleam' },
+                  email: { type: 'string', example: 'usuario@uleam.edu.ec' },
+                  password: { type: 'string', example: '********' },
                 },
               },
             },

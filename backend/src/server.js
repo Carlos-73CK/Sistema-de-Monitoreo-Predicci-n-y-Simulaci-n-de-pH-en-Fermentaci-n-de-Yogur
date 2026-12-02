@@ -12,16 +12,20 @@ const server = app.listen(PORT, async () => {
   console.log('====================================================');
 
   // Verificación no bloqueante de conexión al Pool PostgreSQL y sincronización inicial
-  try {
-    const client = await pool.connect();
-    console.log('✅ Conexión inicial al pool de PostgreSQL establecida correctamente.');
-    client.release();
-    const { sincronizarTodoANeon } = require('./ai/sqliteStore');
-    await sincronizarTodoANeon();
-    console.log('🔄 Ensayos, lecturas y predicciones sincronizados con Neon PostgreSQL.');
-  } catch (error) {
-    console.warn('⚠️ Advertencia: No se pudo conectar inmediatamente a PostgreSQL:', error.message);
-    console.warn('💡 Verifica las variables en el archivo .env (DATABASE_URL)');
+  if (pool.isNeonConfigured()) {
+    try {
+      const client = await pool.connect();
+      console.log('✅ Conexión inicial al pool de PostgreSQL establecida correctamente.');
+      client.release();
+      const { sincronizarTodoANeon } = require('./ai/sqliteStore');
+      await sincronizarTodoANeon();
+      console.log('🔄 Ensayos, lecturas y predicciones sincronizados con Neon PostgreSQL.');
+    } catch (error) {
+      console.warn('⚠️ Advertencia: No se pudo conectar inmediatamente a PostgreSQL:', error.message);
+      console.warn('💡 Verifica las variables en el archivo .env (DATABASE_URL)');
+    }
+  } else {
+    console.log('ℹ️ Modo autónomo SQLite activo (DATABASE_URL de PostgreSQL no configurada).');
   }
 });
 
