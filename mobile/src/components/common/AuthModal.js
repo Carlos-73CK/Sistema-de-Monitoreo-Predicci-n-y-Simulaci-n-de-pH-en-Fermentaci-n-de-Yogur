@@ -15,9 +15,12 @@ import { scrollToTop } from '../../utils/scrollHelper';
 import ScientificIcon from './ScientificIcons';
 import theme from '../../styles/theme';
 
+const STRICT_EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+
 export default function AuthModal({ visible, initialTab, onClose }) {
   const { user, userToken, login, logout } = useContext(AuthContext);
   const modalScrollRef = useRef(null);
+  const closeTimerRef = useRef(null);
 
   // Determinar pestaña inicial según si está autenticado
   const defaultTab = initialTab || (userToken ? 'perfil' : 'login');
@@ -36,10 +39,12 @@ export default function AuthModal({ visible, initialTab, onClose }) {
 
   // Formulario Registro
   const [regNombre, setRegNombre] = useState('');
+  const [regApellidos, setRegApellidos] = useState('');
+  const [regUsername, setRegUsername] = useState('');
   const [regEmail, setRegEmail] = useState('');
-  const [regRol, setRegRol] = useState('estudiante');
   const [regPassword, setRegPassword] = useState('');
   const [regConfirmPassword, setRegConfirmPassword] = useState('');
+  const [regAceptaTerminos, setRegAceptaTerminos] = useState(false);
   const [showRegPassword, setShowRegPassword] = useState(false);
   const [regRememberOneClick, setRegRememberOneClick] = useState(false);
   const [regError, setRegError] = useState('');
@@ -61,20 +66,25 @@ export default function AuthModal({ visible, initialTab, onClose }) {
     setSavedProfiles(actualizados);
   };
 
-  // Acceso rápido con 1 clic para cuentas recordadas localmente
-  const handleQuickLogin = (email, pass) => {
+  // Autocompletado seguro de correo para cuentas recordadas localmente (sin contraseñas almacenadas)
+  const handleQuickFillEmail = (email) => {
     setLoginEmail(email);
-    setLoginPassword(pass);
+    setLoginPassword('');
     setLoginError('');
-    executeLogin(email, pass, true);
   };
+
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+    };
+  }, []);
 
   const executeLogin = async (emailToUse, passwordToUse, skipSaveFlag = false) => {
     const email = (emailToUse || loginEmail).trim();
     const pass = passwordToUse || loginPassword;
 
     if (!email || !pass) {
-      setLoginError('⚠️ Ingrese su correo electrónico y contraseña.');
+      setLoginError('⚠️ Ingrese su correo electrónico (o usuario) y contraseña.');
       scrollToTop(modalScrollRef);
       return;
     }
@@ -92,7 +102,6 @@ export default function AuthModal({ visible, initialTab, onClose }) {
             username: res.data.user?.username,
             email: res.data.user?.email || email,
             rol: res.data.user?.rol || 'investigador',
-            password: pass,
           });
           setSavedProfiles(updated);
         }
@@ -116,19 +125,32 @@ export default function AuthModal({ visible, initialTab, onClose }) {
     setRegError('');
     setRegSuccess('');
 
-    const nombre = regNombre.trim();
+    const nombres = regNombre.trim();
+    const apellidos = regApellidos.trim();
+    const username = regUsername.trim().toLowerCase();
     const email = regEmail.trim().toLowerCase();
     const password = regPassword;
     const confirm = regConfirmPassword;
 
-    if (!nombre || nombre.length < 2) {
-      setRegError('⚠️ El nombre completo debe tener al menos 2 caracteres.');
+    if (!nombres || nombres.length < 2) {
+      setRegError('⚠️ Ingrese sus nombres (mínimo 2 caracteres).');
       scrollToTop(modalScrollRef);
       return;
     }
 
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(email)) {
+    if (!apellidos || apellidos.length < 2) {
+      setRegError('⚠️ Ingrese sus apellidos (mínimo 2 caracteres).');
+      scrollToTop(modalScrollRef);
+      return;
+    }
+
+    if (!username || username.length < 3 || !/^[a-zA-Z0-9._-]+$/.test(username)) {
+      setRegError('⚠️ Ingrese un nombre de usuario válido (3 a 30 caracteres alfanuméricos, puntos o guiones).');
+      scrollToTop(modalScrollRef);
+      return;
+    }
+
+    if (!STRICT_EMAIL_REGEX.test(email) || email.includes('..')) {
       setRegError('⚠️ Ingrese un correo electrónico válido (ej: usuario@uleam.edu.ec).');
       scrollToTop(modalScrollRef);
       return;
@@ -146,34 +168,41 @@ export default function AuthModal({ visible, initialTab, onClose }) {
       return;
     }
 
+    if (!regAceptaTerminos) {
+      setRegError('⚠️ Debe aceptar el aviso de privacidad conforme a la LOPDP (Ecuador).');
+      scrollToTop(modalScrollRef);
+      return;
+    }
+
     try {
       setRegLoading(true);
       const res = await authService.register({
-        nombre,
-        nombres: nombre,
+        nombre: nombres,
+        nombres,
+        apellidos,
+        username,
         email,
         password,
         confirmPassword: confirm,
-        rol: regRol,
+        rol: 'estudiante',
         aceptaTerminos: true,
       });
 
       if (res && res.data) {
         if (regRememberOneClick) {
           const updated = await authService.saveRememberedProfile({
-            nombre: res.data.user?.nombre || nombre,
-            apellidos: res.data.user?.apellidos || '',
-            username: res.data.user?.username || '',
+            nombre: res.data.user?.nombre || nombres,
+            apellidos: res.data.user?.apellidos || apellidos,
+            username: res.data.user?.username || username,
             email: res.data.user?.email || email,
-            rol: res.data.user?.rol || regRol,
-            password,
+            rol: res.data.user?.rol || 'estudiante',
           });
           setSavedProfiles(updated);
         }
         setRegSuccess('¡Cuenta creada exitosamente! Conectando...');
         scrollToTop(modalScrollRef);
         await login(res.data.token, res.data.user);
-        setTimeout(() => {
+        closeTimerRef.current = setTimeout(() => {
           if (onClose) onClose();
         }, 600);
       } else {
@@ -324,7 +353,7 @@ export default function AuthModal({ visible, initialTab, onClose }) {
                       style={styles.switchAccountBtn}
                       onPress={() => setTab('login')}
                     >
-                      <ScientificIcon name="user" size={13} color="#0284C7" style={{ marginRight: 6 }} />
+                      <ScientificIcon name="user" size={13} color="#FFFFFF" style={{ marginRight: 6 }} />
                       <Text style={styles.switchAccountBtnText}>Cambiar a Otra Cuenta</Text>
                     </Pressable>
 
@@ -346,12 +375,12 @@ export default function AuthModal({ visible, initialTab, onClose }) {
             {tab === 'login' && (
               <View style={styles.tabContent}>
                 {/* Cuentas Recordadas Localmente (Solo en ESTE dispositivo, con opt-in del usuario) */}
-                {savedProfiles.length > 0 && (
+                {savedProfiles.length > 0 ? (
                   <View style={styles.quickAccountsCard}>
                     <View style={styles.qaHeaderRow}>
                       <ScientificIcon name="spark" size={14} color="#0369A1" style={{ marginRight: 6 }} />
                       <Text style={styles.quickAccountsTitle}>
-                        Cuentas recordadas en este dispositivo (1-Clic):
+                        Cuentas recordadas en este dispositivo (autocompletar):
                       </Text>
                     </View>
                     <View style={styles.quickChipsRow}>
@@ -359,7 +388,7 @@ export default function AuthModal({ visible, initialTab, onClose }) {
                         <View key={prof.email} style={styles.savedChipRow}>
                           <Pressable
                             style={[styles.quickChip, { flex: 1 }]}
-                            onPress={() => handleQuickLogin(prof.email, prof.password)}
+                            onPress={() => handleQuickFillEmail(prof.email)}
                           >
                             <ScientificIcon name="user" size={14} color="#0369A1" style={{ marginRight: 6 }} />
                             <View style={{ flex: 1 }}>
@@ -381,6 +410,18 @@ export default function AuthModal({ visible, initialTab, onClose }) {
                         </View>
                       ))}
                     </View>
+                  </View>
+                ) : (
+                  <View style={styles.quickAccountsCard}>
+                    <View style={styles.qaHeaderRow}>
+                      <ScientificIcon name="microscope" size={14} color="#0369A1" style={{ marginRight: 6 }} />
+                      <Text style={styles.quickAccountsTitle}>
+                        Acceso Institucional Seguro (ULEAM):
+                      </Text>
+                    </View>
+                    <Text style={styles.quickChipText}>
+                      Ingresa con tu correo electrónico o nombre de usuario y tu contraseña personal.
+                    </Text>
                   </View>
                 )}
 
@@ -432,7 +473,7 @@ export default function AuthModal({ visible, initialTab, onClose }) {
                     {loginRememberOneClick ? <ScientificIcon name="check" size={11} color="#FFFFFF" /> : null}
                   </View>
                   <Text style={styles.oneClickLabel}>
-                    Recordar para iniciar con un solo clic en este dispositivo
+                    Recordar correo en este dispositivo (autocompletado rápido)
                   </Text>
                 </Pressable>
 
@@ -468,13 +509,36 @@ export default function AuthModal({ visible, initialTab, onClose }) {
                 ) : null}
 
                 <View style={styles.inputGroup}>
-                  <Text style={styles.inputLabel}>Nombre completo</Text>
+                  <Text style={styles.inputLabel}>Nombres</Text>
                   <TextInput
                     style={styles.textInput}
-                    placeholder="Ej. Ing. Juan Murillo"
+                    placeholder="Ej. Juan Alberto"
                     placeholderTextColor={theme.colors.textMuted}
                     value={regNombre}
                     onChangeText={setRegNombre}
+                  />
+                </View>
+
+                <View style={styles.inputGroup}>
+                  <Text style={styles.inputLabel}>Apellidos</Text>
+                  <TextInput
+                    style={styles.textInput}
+                    placeholder="Ej. Murillo Delgado"
+                    placeholderTextColor={theme.colors.textMuted}
+                    value={regApellidos}
+                    onChangeText={setRegApellidos}
+                  />
+                </View>
+
+                <View style={styles.inputGroup}>
+                  <Text style={styles.inputLabel}>Nombre de usuario único</Text>
+                  <TextInput
+                    style={styles.textInput}
+                    placeholder="Ej. juan.murillo"
+                    placeholderTextColor={theme.colors.textMuted}
+                    autoCapitalize="none"
+                    value={regUsername}
+                    onChangeText={setRegUsername}
                   />
                 </View>
 
@@ -491,34 +555,10 @@ export default function AuthModal({ visible, initialTab, onClose }) {
                   />
                 </View>
 
-                {/* Selector de Rol */}
-                <View style={styles.inputGroup}>
-                  <Text style={styles.inputLabel}>Rol en el laboratorio ULEAM</Text>
-                  <View style={styles.rolesRow}>
-                    {[
-                      { id: 'estudiante', label: '🎓 Estudiante' },
-                      { id: 'investigador', label: '🔬 Investigador' },
-                      { id: 'docente', label: '📚 Docente' },
-                    ].map((item) => (
-                      <Pressable
-                        key={item.id}
-                        style={[
-                          styles.rolePill,
-                          regRol === item.id && styles.rolePillActive,
-                        ]}
-                        onPress={() => setRegRol(item.id)}
-                      >
-                        <Text
-                          style={[
-                            styles.rolePillText,
-                            regRol === item.id && styles.rolePillTextActive,
-                          ]}
-                        >
-                          {item.label}
-                        </Text>
-                      </Pressable>
-                    ))}
-                  </View>
+                <View style={styles.roleInfoBox}>
+                  <Text style={styles.roleInfoText}>
+                    🎓 Rol asignado: Estudiante / Tesista (los roles docentes o investigadores se habilitan por administración).
+                  </Text>
                 </View>
 
                 <View style={styles.inputGroup}>
@@ -553,6 +593,20 @@ export default function AuthModal({ visible, initialTab, onClose }) {
                 </View>
 
                 <Pressable
+                  style={styles.termsRow}
+                  onPress={() => setRegAceptaTerminos(!regAceptaTerminos)}
+                >
+                  <View style={[styles.checkbox, regAceptaTerminos && styles.checkboxActive]}>
+                    {regAceptaTerminos ? (
+                      <ScientificIcon name="check" size={11} color="#FFFFFF" />
+                    ) : null}
+                  </View>
+                  <Text style={styles.termsText}>
+                    Acepto el aviso de privacidad y tratamiento académico de datos conforme a la LOPDP (Ecuador).
+                  </Text>
+                </Pressable>
+
+                <Pressable
                   style={styles.oneClickRow}
                   onPress={() => setRegRememberOneClick(!regRememberOneClick)}
                 >
@@ -560,7 +614,7 @@ export default function AuthModal({ visible, initialTab, onClose }) {
                     {regRememberOneClick ? <ScientificIcon name="check" size={11} color="#FFFFFF" /> : null}
                   </View>
                   <Text style={styles.oneClickLabel}>
-                    Recordar para iniciar con un solo clic en este dispositivo
+                    Recordar correo en este dispositivo (autocompletado rápido)
                   </Text>
                 </Pressable>
 
@@ -880,6 +934,48 @@ const styles = StyleSheet.create({
   },
   rolePillTextActive: {
     color: '#FFFFFF',
+  },
+  roleInfoBox: {
+    backgroundColor: '#F0F9FF',
+    borderColor: '#BAE6FD',
+    borderWidth: 1,
+    borderRadius: theme.radii.sm,
+    padding: 10,
+    marginBottom: theme.spacing.md,
+  },
+  roleInfoText: {
+    fontSize: 11.5,
+    color: '#0369A1',
+    fontWeight: '600',
+    lineHeight: 16,
+  },
+  termsRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    marginTop: 4,
+    marginBottom: 12,
+  },
+  checkbox: {
+    width: 18,
+    height: 18,
+    borderRadius: 4,
+    borderWidth: 1.5,
+    borderColor: '#94A3B8',
+    backgroundColor: '#FFFFFF',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginRight: 8,
+    marginTop: 1,
+  },
+  checkboxActive: {
+    backgroundColor: '#059669',
+    borderColor: '#059669',
+  },
+  termsText: {
+    flex: 1,
+    fontSize: 11.5,
+    color: '#475569',
+    lineHeight: 16,
   },
   submitBtn: {
     height: 46,

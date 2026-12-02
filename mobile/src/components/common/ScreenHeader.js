@@ -15,10 +15,10 @@ export default function ScreenHeader({
   showQuickActions = true,
 }) {
   const handleBack = () => {
-    if (navigation && typeof navigation.canGoBack === 'function' && navigation.canGoBack()) {
-      navigation.goBack();
-    } else if (navigation && typeof navigation.navigate === 'function') {
+    if (navigation && typeof navigation.navigate === 'function') {
       navigation.navigate('Dashboard');
+    } else if (navigation && typeof navigation.canGoBack === 'function' && navigation.canGoBack()) {
+      navigation.goBack();
     }
   };
 

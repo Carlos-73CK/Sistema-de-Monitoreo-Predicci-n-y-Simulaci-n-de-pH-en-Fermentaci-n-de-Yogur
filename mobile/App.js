@@ -45,8 +45,14 @@ class ErrorBoundary extends React.Component {
   }
 }
 
+const webOriginPrefix =
+  Platform.OS === 'web' && typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null'
+    ? [window.location.origin]
+    : [];
+
 const linking = {
   prefixes: [
+    ...webOriginPrefix,
     'http://localhost:5000',
     'http://127.0.0.1:5000',
     'http://localhost:3000',
@@ -66,6 +72,7 @@ const linking = {
       MetricasModelo: 'metricas',
       Login: 'login',
       Registro: 'registro',
+      RecuperarPassword: 'recuperar-password',
     },
   },
 };

@@ -1,6 +1,7 @@
-import React, { createContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useState, useEffect, useCallback, useRef } from 'react';
 import storage from '../utils/storage';
 import authService from '../services/authService';
+import { setAuthToken, clearAuthToken, setUnauthorizedHandler } from '../services/api';
 
 export const AuthContext = createContext({
   userToken: null,
@@ -17,6 +18,7 @@ export const AuthContext = createContext({
 
 const TOKEN_KEY = '@prediyogur_token';
 const USER_KEY = '@prediyogur_user';
+const LOCAL_TRIALS_KEY = '@prediyogur_trials';
 
 export const AuthProvider = ({ children }) => {
   const [userToken, setUserToken] = useState(null);
@@ -24,8 +26,9 @@ export const AuthProvider = ({ children }) => {
   const [isLoading, setIsLoading] = useState(true);
   const [isAuthModalVisible, setIsAuthModalVisible] = useState(false);
   const [activeAuthTab, setActiveAuthTab] = useState('login');
+  const persistSessionRef = useRef(true);
 
-  // Efecto inicial: Comprobar al arrancar si existe sesión previa
+  // Efecto inicial: Comprobar y validar sesión previa contra el backend
   useEffect(() => {
     const restoreSession = async () => {
       try {
@@ -33,6 +36,7 @@ export const AuthProvider = ({ children }) => {
         const storedUser = await storage.getItem(USER_KEY);
 
         if (storedToken) {
+          setAuthToken(storedToken);
           setUserToken(storedToken);
           if (storedUser) {
             try {
@@ -41,8 +45,23 @@ export const AuthProvider = ({ children }) => {
               setUser(null);
             }
           }
+          // Validar vigencia del token contra el backend si está en línea
+          try {
+            const res = await authService.getPerfil();
+            if (res?.data?.user) {
+              setUser(res.data.user);
+              await storage.setItem(USER_KEY, JSON.stringify(res.data.user));
+            }
+          } catch (verifyErr) {
+            if (verifyErr?.response?.status === 401) {
+              clearAuthToken();
+              await storage.multiRemove([TOKEN_KEY, USER_KEY]);
+              setUserToken(null);
+              setUser(null);
+            }
+          }
         } else {
-          // Sin sesión previa: el usuario debe iniciar sesión
+          clearAuthToken();
           setUserToken(null);
           setUser(null);
         }
@@ -56,9 +75,11 @@ export const AuthProvider = ({ children }) => {
     restoreSession();
   }, []);
 
-  // Función para autenticar y guardar token/usuario
+  // Función para autenticar y guardar token/usuario (soporta rememberMe=false mediante token en memoria)
   const login = async (token, userData = null, rememberMe = true) => {
     try {
+      persistSessionRef.current = Boolean(rememberMe);
+      setAuthToken(token);
       if (rememberMe) {
         await storage.setItem(TOKEN_KEY, token);
         if (userData) {
@@ -76,10 +97,12 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
-  // Función para cerrar sesión y limpiar storage
-  const logout = async () => {
+  // Función para cerrar sesión y limpiar storage (incluyendo caché local de ensayos para PCs compartidas)
+  const logout = useCallback(async () => {
     try {
-      await storage.multiRemove([TOKEN_KEY, USER_KEY]);
+      persistSessionRef.current = false;
+      clearAuthToken();
+      await storage.multiRemove([TOKEN_KEY, USER_KEY, LOCAL_TRIALS_KEY]);
       setUserToken(null);
       setUser(null);
       setIsAuthModalVisible(false);
@@ -87,7 +110,13 @@ export const AuthProvider = ({ children }) => {
       console.error('[AuthContext] Error al cerrar sesión:', error);
       throw error;
     }
-  };
+  }, []);
+
+  // Registrar cierre de sesión automático ante respuestas 401 del backend
+  useEffect(() => {
+    setUnauthorizedHandler(() => logout());
+    return () => setUnauthorizedHandler(null);
+  }, [logout]);
 
   // Refrescar datos de perfil desde el servidor
   const refreshPerfil = useCallback(async () => {
@@ -96,7 +125,9 @@ export const AuthProvider = ({ children }) => {
       const res = await authService.getPerfil();
       if (res && res.data && res.data.user) {
         setUser(res.data.user);
-        await storage.setItem(USER_KEY, JSON.stringify(res.data.user));
+        if (persistSessionRef.current) {
+          await storage.setItem(USER_KEY, JSON.stringify(res.data.user));
+        }
       }
     } catch (err) {
       console.warn('[AuthContext] No se pudo refrescar el perfil:', err.message);

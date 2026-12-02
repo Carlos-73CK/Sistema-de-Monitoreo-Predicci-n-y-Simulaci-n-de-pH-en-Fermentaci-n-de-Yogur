@@ -54,16 +54,28 @@ export default function KineticCurveChart({
   const tieneLecturasReales = realPts.length > 0;
   const ultimaLecturaReal = tieneLecturasReales ? realPts[realPts.length - 1] : null;
 
+  // Normalizar puntos proyectados (soporta tanto { ph, brix } local como { phPredicho, indiceRefraccionPredicho } del backend)
+  const puntosNormalizados = Array.isArray(puntos)
+    ? puntos
+        .map((p) => ({
+          ...p,
+          minutos: Number(p?.minutos ?? p?.tiempo_minutos ?? 0),
+          ph: Number(p?.ph ?? p?.phPredicho),
+          brix: p?.brix ?? p?.indiceRefraccionPredicho ?? p?.indice_refraccion ?? null,
+        }))
+        .filter((p) => Number.isFinite(p.minutos) && Number.isFinite(p.ph))
+    : [];
+
   const maxMinutos = Math.max(
     360,
     tiempoCorteMinutos ? tiempoCorteMinutos + 60 : 360,
-    ...puntos.map((p) => p.minutos || 0),
+    ...puntosNormalizados.map((p) => p.minutos || 0),
     ...realPts.map((l) => l.minutos || 0)
   );
 
   const maxPhEncontrado = Math.max(
     7.0,
-    ...puntos.map((p) => p.ph || 0),
+    ...puntosNormalizados.map((p) => p.ph || 0),
     ...realPts.map((l) => l.ph || 0)
   );
   const minPh = 4.0;
@@ -75,8 +87,8 @@ export default function KineticCurveChart({
 
   // Puntos nominales calculados (Curva proyectada)
   const sortedPuntos =
-    puntos && puntos.length > 0
-      ? [...puntos].sort((a, b) => a.minutos - b.minutos)
+    puntosNormalizados.length > 0
+      ? [...puntosNormalizados].sort((a, b) => a.minutos - b.minutos)
       : [
           { minutos: 0, ph: 6.68, brix: 10.5 },
           { minutos: 60, ph: 6.20, brix: 9.8 },
@@ -669,7 +681,7 @@ export default function KineticCurveChart({
           <View style={styles.nativeMetricItem}>
             <Text style={styles.nativeMetricLabel}>Tiempo Estimado</Text>
             <Text style={[styles.nativeMetricVal, { color: '#0284C7' }]}>
-              {tiempoEstimadoFinal ? `${tiempoEstimadoFinal} min` : '255 min'}
+              {tiempoCorteMinutos ? `${tiempoEstimadoFinal} min` : 'Meseta'}
             </Text>
           </View>
         </View>

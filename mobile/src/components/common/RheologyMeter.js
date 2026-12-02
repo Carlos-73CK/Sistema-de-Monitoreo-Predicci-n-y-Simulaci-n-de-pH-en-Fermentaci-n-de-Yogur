@@ -35,7 +35,7 @@ export default function RheologyMeter({
     estadoColor = '#0284C7';
     badgeBg = '#E0F2FE';
   } else if (numVisco >= 2400 && numVisco <= 3000) {
-    estadoText = '⭐ Máxima Firmeza Micelar Óptima (2639 mPa·s)';
+    estadoText = `⭐ Máxima Firmeza Micelar Óptima (${numVisco.toLocaleString('es-EC')} mPa·s)`;
     estadoColor = '#10B981';
     badgeBg = '#DCFCE7';
   } else {
@@ -54,7 +54,7 @@ export default function RheologyMeter({
             <Text style={styles.meterTitle}>Escala Reológica Estimada (Firmeza del Gel)</Text>
           </View>
           <Text style={styles.meterSubtitle}>
-            Viscosímetro Brookfield (Rotor 4, 60 rpm a 10 °C al corte pH 4.50)
+            Viscosímetro Brookfield (Rotor 4, 60 rpm a 15.5–18 °C al corte pH 4.50)
           </Text>
         </View>
 

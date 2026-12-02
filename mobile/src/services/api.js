@@ -3,7 +3,7 @@ import { Platform } from 'react-native';
 import storage from '../utils/storage';
 
 export const API_URL_KEY = '@prediyogur_api_url';
-export const DEFAULT_HOST_IP = '192.168.0.109'; // IP local del servidor en la red Wi-Fi
+export const DEFAULT_HOST_IP = '10.0.2.2'; // Emulador Android por defecto (configurable para Wi-Fi en el modal)
 
 const ENV_API_URL =
   typeof process !== 'undefined' && process.env
@@ -15,6 +15,20 @@ export const PRODUCTION_API_URL = ENV_API_URL
   : '';
 
 let activeBaseUrl = null;
+let inMemoryAuthToken = null;
+let unauthorizedHandler = null;
+
+export const setUnauthorizedHandler = (handler) => {
+  unauthorizedHandler = typeof handler === 'function' ? handler : null;
+};
+
+export const setAuthToken = (token) => {
+  inMemoryAuthToken = token ? String(token).trim() : null;
+};
+
+export const clearAuthToken = () => {
+  inMemoryAuthToken = null;
+};
 
 /**
  * Detección dinámica y configurable de la URL del Backend (Express / Serverless Vercel)
@@ -91,7 +105,7 @@ api.interceptors.request.use(
       if (customUrl && customUrl.trim()) {
         config.baseURL = customUrl.trim();
       }
-      const token = await storage.getItem('@prediyogur_token');
+      const token = inMemoryAuthToken || (await storage.getItem('@prediyogur_token'));
       if (token) {
         config.headers.Authorization = `Bearer ${token}`;
       }
@@ -107,8 +121,17 @@ api.interceptors.request.use(
 api.interceptors.response.use(
   (response) => response,
   async (error) => {
-    if (error.response && error.response.status === 401) {
-      console.warn('[API] Sesión no autorizada o expirada (401).');
+    const status = error?.response?.status;
+    const reqUrl = String(error?.config?.url || '');
+    const esLoginORegistro = reqUrl.includes('/auth/login') || reqUrl.includes('/auth/register');
+    if (status === 401 && !esLoginORegistro) {
+      console.warn('[API] Sesión no autorizada o expirada (401). Cerrando sesión local.');
+      inMemoryAuthToken = null;
+      if (unauthorizedHandler) {
+        try {
+          await unauthorizedHandler();
+        } catch (_) {}
+      }
     }
     return Promise.reject(error);
   }

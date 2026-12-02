@@ -30,11 +30,13 @@ export default function HeaderBar({ navigation, onOpenAuthModal, activeTab = 'Da
 
   const navItems = [
     { name: 'Dashboard', label: 'Panel Científico', icon: 'home' },
+    { name: 'NuevoEnsayo', label: 'Nuevo Ensayo', icon: 'plus' },
     { name: 'Simulacion', label: 'Simulación What-If', icon: 'spark' },
     { name: 'EnsayosArchivados', label: 'Ensayos Archivados', icon: 'archive' },
     { name: 'Monitoreo', label: 'Monitoreo en Vivo', icon: 'clock' },
     { name: 'Bioquimica', label: 'Bioquímica & pH', icon: 'dna' },
     { name: 'DemostradorVivo', label: 'Demostrador en Vivo', icon: 'ph' },
+    { name: 'FeedbackLoop', label: 'Feedback Loop', icon: 'brain' },
     { name: 'MetricasModelo', label: 'Métricas R²=0.9782', icon: 'metrics' },
   ];
 
@@ -550,6 +552,8 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   loginCtaButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
     backgroundColor: '#0284C7',
     paddingVertical: 6,
     paddingHorizontal: 12,

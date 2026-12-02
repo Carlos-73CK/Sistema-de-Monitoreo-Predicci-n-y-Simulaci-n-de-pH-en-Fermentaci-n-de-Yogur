@@ -141,7 +141,7 @@ export const ensayosService = {
     const emailSearch = filtros.usuarioEmail ? String(filtros.usuarioEmail).trim().toLowerCase() : null;
 
     if (serverOk) {
-      // Sincronizar: agregar los locales que no estén en servidor
+      // Sincronizar: agregar locales offline solo si pertenecen al usuario filtrado (aislamiento de sesiones)
       const idsServidor = new Set(trialsServidor.map((t) => t.lote_id));
       let combinados = [...trialsServidor];
       for (const loc of locales) {
@@ -198,19 +198,23 @@ export const ensayosService = {
       if (data) {
         const trial = data.trial || data;
         await guardarEnsayoLocal(trial);
-        return trial;
+        return {
+          ...trial,
+          recalibracion: data.recalibracion || null,
+          curvaRecalibrada: data.curvaRecalibrada || data.curvaProyeccion || null,
+        };
       }
     } catch (err) {
+      if (!isNetworkError(err)) {
+        throw err;
+      }
       console.warn('[ensayosService] Backend no disponible para getEnsayoPorLoteId:', err.message);
     }
 
-    // Fallback a AsyncStorage local
+    // Fallback a AsyncStorage local solo si no hay red
     const locales = await getEnsayosLocales();
     const match = locales.find((e) => e.lote_id === loteId);
     if (match) return match;
-
-    const defMatch = ENSAYOS_AUTONOMOS_DEFAULT.find((e) => e.lote_id === loteId);
-    if (defMatch) return defMatch;
 
     return null;
   },
@@ -324,7 +328,7 @@ export const ensayosService = {
       indice_refraccion: brix,
     };
 
-    // Enviar a servidor backend primero; solo guardar offline ante error de red
+    // Enviar a servidor backend primero; propagar errores explícitos (400/401/403/404) y solo usar modo local ante caída de red
     try {
       const res = await api.post(`/ai/trials/${encodeURIComponent(loteId)}/readings`, payload);
       const serverData = res.data?.data || res.data;
@@ -356,6 +360,48 @@ export const ensayosService = {
   },
 
   /**
+   * Finaliza un ensayo registrando la viscosidad final Brookfield en SQLite y Neon
+   */
+  finalizarEnsayo: async (loteId, viscosidadFinal) => {
+    try {
+      const res = await api.patch(`/ai/trials/${encodeURIComponent(loteId)}/finalize`, {
+        viscosidad_final: Number.isFinite(Number(viscosidadFinal)) ? Number(viscosidadFinal) : null,
+      });
+      const data = res.data?.data || res.data;
+      if (data?.trial) {
+        await guardarEnsayoLocal(data.trial);
+      }
+      return data;
+    } catch (err) {
+      if (!isNetworkError(err)) {
+        throw err;
+      }
+      console.warn('[ensayosService] Finalización offline:', err.message);
+      return { success: true, local: true };
+    }
+  },
+
+  /**
+   * Archiva un ensayo experimental cambiando su estado a 'archivado'
+   */
+  archivarEnsayo: async (loteId) => {
+    const res = await api.patch(`/ai/trials/${encodeURIComponent(loteId)}/archive`);
+    const data = res.data?.data || res.data;
+    if (data?.trial) {
+      await guardarEnsayoLocal(data.trial);
+    }
+    return data;
+  },
+
+  /**
+   * Ejecuta simulación cinética Hill en el backend (/api/ai/simulate)
+   */
+  simularRemoto: async (payload) => {
+    const res = await api.post('/ai/simulate', payload);
+    return res.data?.data || res.data;
+  },
+
+  /**
    * Elimina una lectura periódica de un lote
    * @param {string} loteId 
    * @param {number} minuto 
@@ -367,42 +413,18 @@ export const ensayosService = {
       if (serverData?.trial) {
         await guardarEnsayoLocal(serverData.trial);
       }
-      return res.data;
-    } catch (err) {
-      if (!isNetworkError(err)) {
-        throw err;
-      }
-      console.warn('[ensayosService] Error de red al eliminar lectura en backend:', err.message);
-    }
-  },
-
-  /**
-   * Finaliza un lote registrando estado y viscosidad final
-   * @param {string} loteId
-   * @param {number|null} viscosidadFinal
-   */
-  finalizarEnsayo: async (loteId, viscosidadFinal) => {
-    try {
-      const res = await api.put(`/ai/trials/${encodeURIComponent(loteId)}`, {
-        estado: 'finalizado',
-        viscosidad_final: Number.isFinite(viscosidadFinal) ? Number(viscosidadFinal) : null,
-      });
-      const serverData = res.data?.data || res.data;
-      if (serverData?.trial) {
-        await guardarEnsayoLocal(serverData.trial);
-      }
       return serverData;
     } catch (err) {
       if (!isNetworkError(err)) {
         throw err;
       }
-      console.warn('[ensayosService] Finalización offline:', err.message);
+      console.warn('[ensayosService] Error de red al eliminar lectura en backend:', err.message);
       return { success: true, local: true };
     }
   },
 
   /**
-   * Elimina un lote completo del servidor y almacenamiento local
+   * Elimina un lote completo de SQLite, Neon y caché local
    * @param {string} loteId 
    */
   eliminarEnsayo: async (loteId) => {
@@ -424,6 +446,7 @@ export const ensayosService = {
         const filtrados = locales.filter((e) => e.lote_id !== loteId);
         await storage.setItem(LOCAL_TRIALS_KEY, JSON.stringify(filtrados));
       } catch (e) {}
+      return { success: true, local: true };
     }
   },
 
@@ -446,7 +469,7 @@ export const ensayosService = {
    * @param {'csv'|'json'|'pdf'} [formato='pdf']
    */
   obtenerUrlDescarga: (loteId, formato = 'pdf') => {
-    const base = getBaseUrl();
+    const base = api.defaults.baseURL || getBaseUrl();
     return `${base}/ai/trials/${encodeURIComponent(loteId)}/export?formato=${formato}`;
   },
 

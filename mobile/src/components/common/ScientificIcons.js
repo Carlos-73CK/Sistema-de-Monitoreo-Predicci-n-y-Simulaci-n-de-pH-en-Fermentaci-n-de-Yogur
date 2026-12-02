@@ -28,6 +28,14 @@ export function ScientificIcon({ name, size = 20, color = '#0284C7', style }) {
       download: '💾',
       check: '✓',
       alert: '⚠',
+      brain: '🧠',
+      feedback: '🧠',
+      ia: '🧠',
+      viscosity: '💧',
+      reologia: '💧',
+      arrowLeft: '←',
+      document: '📄',
+      pulse: '📈',
     };
     return <Text style={[{ fontSize: size * 0.85, color }, style]}>{fallbackMap[name] || '•'}</Text>;
   }
@@ -266,6 +274,31 @@ export function ScientificIcon({ name, size = 20, color = '#0284C7', style }) {
           <circle cx="16" cy="8" r="1.5" fill={color} />
           <circle cx="16" cy="14" r="1.5" fill={color} />
           <circle cx="8" cy="14" r="1.5" fill={color} />
+        </svg>
+      );
+
+    case 'arrowLeft':
+      return (
+        <svg {...commonProps}>
+          <line x1="19" y1="12" x2="5" y2="12" />
+          <polyline points="12 19 5 12 12 5" />
+        </svg>
+      );
+
+    case 'document':
+      return (
+        <svg {...commonProps}>
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+          <polyline points="14 2 14 8 20 8" />
+          <line x1="16" y1="13" x2="8" y2="13" />
+          <line x1="16" y1="17" x2="8" y2="17" />
+        </svg>
+      );
+
+    case 'pulse':
+      return (
+        <svg {...commonProps}>
+          <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
         </svg>
       );
 

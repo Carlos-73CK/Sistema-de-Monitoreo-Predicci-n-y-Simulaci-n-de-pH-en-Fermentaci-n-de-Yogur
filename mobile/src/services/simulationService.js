@@ -76,6 +76,14 @@ export const simulationService = {
       };
     }
 
+    if (sustratoNorm.includes('soya')) {
+      const viscosidad = Math.max(220, Math.min(320, Math.round(255 + (pct >= 5 ? 35 : -20))));
+      return {
+        viscosidadEstimada: viscosidad,
+        diagnosticoReologico: `Bebida de soya (~${viscosidad} mPa·s): Gel vegetal suave (220 - 320 mPa·s) formado por proteínas de glicinina.`,
+      };
+    }
+
     if (sustratoNorm.includes('chocho') || sustratoNorm.includes('coco')) {
       const viscosidad = Math.round(260 + (pct >= 5 ? 40 : -20));
       return {
@@ -182,6 +190,10 @@ export const simulationService = {
     } else if (sustratoNorm.includes('avena')) {
       phInicial = 6.40;
       brixInicial = 9.8;
+      brixFinalEsperado = 5.4;
+    } else if (sustratoNorm.includes('soya')) {
+      phInicial = 6.45;
+      brixInicial = 8.6;
       brixFinalEsperado = 5.4;
     } else if (sustratoNorm.includes('chocho')) {
       phInicial = 6.45;
