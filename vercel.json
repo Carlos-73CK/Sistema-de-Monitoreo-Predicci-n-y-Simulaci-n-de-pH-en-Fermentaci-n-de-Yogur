@@ -1,6 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "installCommand": "npm install --prefix backend && npm install --prefix mobile",
+  "installCommand": "npm install --prefix backend && npm install --prefix mobile --legacy-peer-deps",
   "buildCommand": "npm run build:web",
   "outputDirectory": "mobile/dist",
   "functions": {

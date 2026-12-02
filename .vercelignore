@@ -3,11 +3,14 @@
 *.aab
 *.ipa
 *.sqlite
+*.sqlite-wal
+*.sqlite-shm
 *.sqlite3
 *.db
 mobile/android/
 mobile/ios/
 backend/data/*.sqlite
+backend/data/*.sqlite-*
 backend/.env
 .env
 .env.*

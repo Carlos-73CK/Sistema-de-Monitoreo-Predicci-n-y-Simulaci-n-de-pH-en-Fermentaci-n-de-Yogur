@@ -16,9 +16,9 @@
     "android": "npm --prefix mobile run android",
     "build:apk": "npm --prefix mobile run build:apk",
     "ios": "npm --prefix mobile run ios",
-    "docker:up": "docker-compose up -d",
-    "docker:down": "docker-compose down",
-    "docker:logs": "docker-compose logs -f"
+    "docker:up": "docker compose up -d",
+    "docker:down": "docker compose down",
+    "docker:logs": "docker compose logs -f"
   },
   "keywords": [
     "prediyogur",

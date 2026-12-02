@@ -1,6 +1,5 @@
-# Dependencies & Lockfiles
+# Dependencies
 node_modules/
-package-lock.json
 
 # Environment variables (credenciales locales y secretos excluidos del control de versiones)
 .env
@@ -41,7 +40,10 @@ Thumbs.db
 
 # SQLite & local embedded databases
 *.sqlite
+*.sqlite-wal
+*.sqlite-shm
 *.sqlite3
 *.db
 backend/data/*.sqlite
+backend/data/*.sqlite-*
 !backend/data/.gitkeep
