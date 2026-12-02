@@ -25,6 +25,8 @@ const {
   listarPredicciones,
   insertarMuestrasFeedback,
   contarFeedback,
+  contarFeedbackNeon,
+  esperarSincronizacionesNeon,
 } = require('../ai/sqliteStore');
 const {
   validarParametrosSimulacion,
@@ -34,17 +36,18 @@ const {
 const aiSimulator = require('./aiSimulator');
 
 /**
- * Obtiene las métricas bioestadísticas de validación del modelo
+ * Obtiene las métricas bioestadísticas de validación del modelo (con conteo sincronizado desde Neon)
  */
-function obtenerMetricasModelo() {
-  return evaluarMetricasModelo();
+async function obtenerMetricasModelo() {
+  const conteo = await contarFeedbackNeon();
+  return evaluarMetricasModelo(conteo);
 }
 
 /**
- * Obtiene el dataset experimental base del Dr. Stalin Santacruz y resumen de feedback
+ * Obtiene el dataset experimental base del Dr. Stalin Santacruz y resumen de feedback (Neon + SQLite)
  */
-function obtenerDatasetExperimental() {
-  const conteo = contarFeedback();
+async function obtenerDatasetExperimental() {
+  const conteo = await contarFeedbackNeon();
   return {
     investigador: 'Dr. Stalin Gustavo Santacruz Terán',
     institucion: 'Facultad de Ciencias de la Vida y Tecnologías - ULEAM',
@@ -116,7 +119,18 @@ function simularTrayectoriaCompleta(body, usuarioAuth = null) {
   }
 
   const params = validacion.parametrosSaneados;
-  const intervaloMinutos = Number(body.intervalo_minutos || body.intervaloMinutos || body.paso_minutos || 15);
+  const rawIntervalo = body?.intervalo_minutos ?? body?.intervaloMinutos ?? body?.paso_minutos;
+  let intervaloMinutos = 15;
+  if (rawIntervalo !== undefined && rawIntervalo !== null && rawIntervalo !== '') {
+    const parsedInt = Number(rawIntervalo);
+    if (!Number.isFinite(parsedInt) || parsedInt < 5 || parsedInt > 60) {
+      const error = new Error('El intervalo_minutos debe ser un número finito entre 5 y 60 minutos.');
+      error.statusCode = 400;
+      error.errorCode = 'VALIDATION_ERROR';
+      throw error;
+    }
+    intervaloMinutos = Math.round(parsedInt);
+  }
 
   // Generar curva cinética discreta mediante el modelo Hill
   const trayectoria = generarTrayectoria({
@@ -165,9 +179,9 @@ function simularTrayectoriaCompleta(body, usuarioAuth = null) {
   try {
     guardarPrediccion({
       lote_id: body.lote_id || `LOTE-SIM-${Date.now().toString(36).toUpperCase()}`,
-      investigador: body.investigador || usuarioAuth?.nombre || 'Laboratorio ULEAM',
-      usuario_email: body.usuario_email || usuarioAuth?.email || null,
-      usuario_id: body.usuario_id || usuarioAuth?.id || null,
+      investigador: usuarioAuth?.nombre || body.investigador || 'Laboratorio ULEAM',
+      usuario_email: usuarioAuth?.email || null,
+      usuario_id: usuarioAuth?.id || null,
       tipo_sustrato: params.tipoSustrato,
       tipo_azucar: params.tipoAzucar,
       temperatura_c: params.temperaturaC,
@@ -215,7 +229,7 @@ function recalibrarDinamica(body) {
  * Incorpora un lote completado para aprendizaje continuo (Feedback Loop)
  * @param {Object} body
  */
-function registrarLoteFeedback(body, usuarioAuth = null) {
+async function registrarLoteFeedback(body, usuarioAuth = null) {
   const validacion = validarLoteFeedback(body);
   if (!validacion.esValido) {
     const error = new Error('Datos del lote experimental inválidos.');
@@ -227,8 +241,11 @@ function registrarLoteFeedback(body, usuarioAuth = null) {
 
   const loteSaneado = validacion.loteSaneado || validacion.metadata;
   const guardados = insertarMuestrasFeedback(validacion.lecturasSaneadas || loteSaneado, usuarioAuth);
-  const metricasActualizadas = evaluarMetricasModelo();
-  const conteoActual = contarFeedback();
+  try {
+    await esperarSincronizacionesNeon();
+  } catch (_) {}
+  const conteoActual = await contarFeedbackNeon();
+  const metricasActualizadas = evaluarMetricasModelo(conteoActual);
 
   return {
     lote_id: loteSaneado?.loteId || body.lote_id,

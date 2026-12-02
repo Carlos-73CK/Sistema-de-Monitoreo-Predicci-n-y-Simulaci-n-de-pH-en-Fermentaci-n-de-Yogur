@@ -8,6 +8,7 @@
 
 const jwt = require('jsonwebtoken');
 const pool = require('../config/db');
+const { getJwtSecret } = require('../middlewares/auth.middleware');
 const { kineticService, ensayosService } = require('../services');
 const { ensayoRepository } = require('../repositories');
 const { recalibrarTrayectoriaDinamica } = require('../ai/fermentationPredictor');
@@ -23,75 +24,27 @@ function extraerUsuarioDePeticion(req) {
   const token = authHeader.substring(7).trim();
   if (!token) return null;
   try {
-    const secret = process.env.JWT_SECRET || 'prediyogur_super_secret_key_2026';
-    return jwt.verify(token, secret);
+    return jwt.verify(token, getJwtSecret(), { algorithms: ['HS256'] });
   } catch (_) {
     return null;
   }
 }
 
 /**
- * Verifica que solo el propietario del lote pueda modificarlo o eliminarlo.
- * Los lotes de otros investigadores o de referencia ULEAM quedan protegidos en modo solo lectura.
+ * Delega la verificación de propiedad y protección de lotes de referencia al servicio centralizado
+ * (fail-closed, basado únicamente en el JWT verificado).
  */
-function verificarPermisoEdicion(trial, req) {
-  if (!trial) return;
+function verificarPermisoEdicion(trial, req, accion = 'modificar') {
   const usuarioAuth = extraerUsuarioDePeticion(req);
-  const rawHint =
-    req.body?.usuario_email ||
-    req.query?.usuario_email ||
-    req.headers['x-user-email'] ||
-    null;
-  const actorEmail = usuarioAuth?.email
-    ? String(usuarioAuth.email).trim().toLowerCase()
-    : (rawHint ? String(rawHint).trim().toLowerCase() : null);
-
-  const ownerEmail = trial.usuario_email
-    ? String(trial.usuario_email).trim().toLowerCase()
-    : null;
-  const esReferencia =
-    Boolean(trial.es_referencia_cientifica) ||
-    String(trial.lote_id || trial.codigo || '').startsWith('LOTE-CHV-00');
-
-  if (esReferencia && (!actorEmail || actorEmail !== ownerEmail)) {
-    const err = new Error(
-      'Este lote de referencia científica de la ULEAM está protegido en modo solo lectura.'
-    );
-    err.statusCode = 403;
-    err.errorCode = 'PRIVACY_FORBIDDEN';
-    throw err;
-  }
-
-  if (usuarioAuth && ownerEmail && ownerEmail !== 'laboratorio@uleam.edu.ec') {
-    if (actorEmail !== ownerEmail) {
-      const err = new Error(
-        `Acceso denegado (Privacidad): el lote '${trial.lote_id || trial.codigo}' pertenece a '${ownerEmail}' y solo su autor puede editarlo.`
-      );
-      err.statusCode = 403;
-      err.errorCode = 'PRIVACY_FORBIDDEN';
-      throw err;
-    }
-  } else if (
-    actorEmail &&
-    ownerEmail &&
-    ownerEmail !== 'laboratorio@uleam.edu.ec' &&
-    actorEmail !== ownerEmail
-  ) {
-    const err = new Error(
-      `Acceso denegado (Privacidad): el lote '${trial.lote_id || trial.codigo}' pertenece a '${ownerEmail}'.`
-    );
-    err.statusCode = 403;
-    err.errorCode = 'PRIVACY_FORBIDDEN';
-    throw err;
-  }
+  return ensayosService.verificarPermisoMutacion(trial, usuarioAuth, accion);
 }
 
 /**
  * Retorna las métricas científicas de validación del modelo (R², RMSE, MAE)
  */
-const getModelMetrics = (_req, res, next) => {
+const getModelMetrics = async (_req, res, next) => {
   try {
-    const metricas = kineticService.obtenerMetricasModelo();
+    const metricas = await kineticService.obtenerMetricasModelo();
     return res.status(200).json({
       success: true,
       data: metricas,
@@ -106,9 +59,9 @@ const getModelMetrics = (_req, res, next) => {
 /**
  * Retorna el dataset experimental del Dr. Stalin Santacruz
  */
-const getExperimentalDataset = (_req, res, next) => {
+const getExperimentalDataset = async (_req, res, next) => {
   try {
-    const data = kineticService.obtenerDatasetExperimental();
+    const data = await kineticService.obtenerDatasetExperimental();
     return res.status(200).json({
       success: true,
       data,
@@ -183,21 +136,39 @@ const simulateTrajectory = async (req, res, next) => {
  */
 const getSavedSimulations = async (req, res, next) => {
   try {
-    const limite = Number(req.query.limit || 50);
+    const parsedLimit = parseInt(req.query.limit, 10);
+    const limite = Math.max(1, Math.min(200, Number.isFinite(parsedLimit) ? parsedLimit : 50));
+    const usuarioAuth = extraerUsuarioDePeticion(req);
+    const rolAuth = String(usuarioAuth?.rol || '').toLowerCase();
+    const esPrivilegiado = ['admin', 'administrador', 'investigador', 'docente'].includes(rolAuth);
+    const filtroEmail = !esPrivilegiado && usuarioAuth?.email ? usuarioAuth.email.toLowerCase() : null;
     let historial = null;
 
     if (pool.isNeonConfigured()) {
       try {
-        const pgRes = await pool.query(
-          `SELECT id, sqlite_id, lote_codigo AS lote_id, investigador, tipo_sustrato, tipo_azucar,
-                  temperatura_c, masa_inoculo_g, volumen_ml, porcentaje_inoculo,
-                  tiempo_corte_horas, tiempo_corte_minutos, viscosidad_predicha_mpas,
-                  calidad_gel, diagnostico, ejecutado_en AS creado_en
-           FROM predicciones
-           ORDER BY ejecutado_en DESC
-           LIMIT $1`,
-          [limite]
-        );
+        const pgRes = filtroEmail
+          ? await pool.query(
+              `SELECT p.id, p.sqlite_id, p.lote_codigo AS lote_id, p.investigador, p.tipo_sustrato, p.tipo_azucar,
+                      p.temperatura_c, p.masa_inoculo_g, p.volumen_ml, p.porcentaje_inoculo,
+                      p.tiempo_corte_horas, p.tiempo_corte_minutos, p.viscosidad_predicha_mpas,
+                      p.calidad_gel, p.diagnostico, p.ejecutado_en AS creado_en
+               FROM predicciones p
+               LEFT JOIN usuarios u ON u.id = p.usuario_id
+               WHERE LOWER(COALESCE(u.email, '')) = LOWER($1)
+               ORDER BY p.ejecutado_en DESC
+               LIMIT $2`,
+              [filtroEmail, limite]
+            )
+          : await pool.query(
+              `SELECT id, sqlite_id, lote_codigo AS lote_id, investigador, tipo_sustrato, tipo_azucar,
+                      temperatura_c, masa_inoculo_g, volumen_ml, porcentaje_inoculo,
+                      tiempo_corte_horas, tiempo_corte_minutos, viscosidad_predicha_mpas,
+                      calidad_gel, diagnostico, ejecutado_en AS creado_en
+               FROM predicciones
+               ORDER BY ejecutado_en DESC
+               LIMIT $1`,
+              [limite]
+            );
         if (pgRes && pgRes.rowCount > 0) {
           historial = pgRes.rows;
         }
@@ -208,6 +179,11 @@ const getSavedSimulations = async (req, res, next) => {
 
     if (!historial) {
       historial = kineticService.listarHistorialPredicciones(limite);
+      if (filtroEmail) {
+        historial = historial.filter(
+          (item) => String(item.usuario_email || '').toLowerCase() === filtroEmail
+        );
+      }
     }
 
     return res.status(200).json({
@@ -230,12 +206,7 @@ const getSavedSimulations = async (req, res, next) => {
 const submitFeedbackBatch = async (req, res, next) => {
   try {
     const usuarioAuth = extraerUsuarioDePeticion(req);
-    const resultado = kineticService.registrarLoteFeedback(req.body, usuarioAuth);
-    try {
-      await esperarSincronizacionesNeon();
-    } catch (syncErr) {
-      console.warn('[Serverless] Aviso al esperar sincronización de feedback en Neon:', syncErr.message);
-    }
+    const resultado = await kineticService.registrarLoteFeedback(req.body, usuarioAuth);
     return res.status(201).json({
       success: true,
       data: resultado,
@@ -312,12 +283,26 @@ const listTrials = async (req, res, next) => {
   try {
     const usuarioAuth = extraerUsuarioDePeticion(req);
     const { usuario_email, mis_ensayos } = req.query || {};
+    const rolAuth = String(usuarioAuth?.rol || '').toLowerCase();
+    const esPrivilegiado = ['admin', 'administrador', 'investigador', 'docente'].includes(rolAuth);
 
     let filtroEmail = null;
-    if (usuario_email && String(usuario_email).trim()) {
-      filtroEmail = String(usuario_email).trim().toLowerCase();
-    } else if (mis_ensayos === 'true' || mis_ensayos === '1') {
+    if (mis_ensayos === 'true' || mis_ensayos === '1') {
       if (usuarioAuth && usuarioAuth.email) {
+        filtroEmail = usuarioAuth.email.toLowerCase();
+      } else {
+        return res.status(401).json({
+          success: false,
+          data: null,
+          message: 'Debe iniciar sesión para consultar sus ensayos personales.',
+          error: 'UNAUTHORIZED',
+        });
+      }
+    } else if (usuario_email && String(usuario_email).trim()) {
+      // Solo roles privilegiados pueden filtrar por el correo de otro investigador
+      if (esPrivilegiado || (usuarioAuth?.email && usuarioAuth.email.toLowerCase() === String(usuario_email).trim().toLowerCase())) {
+        filtroEmail = String(usuario_email).trim().toLowerCase();
+      } else if (usuarioAuth?.email) {
         filtroEmail = usuarioAuth.email.toLowerCase();
       }
     }
@@ -402,7 +387,12 @@ const createTrial = async (req, res, next) => {
     if (candidateLote) {
       const existente = await ensayoRepository.buscarPorIdOCodigo(candidateLote);
       if (existente) {
-        verificarPermisoEdicion(existente, req);
+        return res.status(409).json({
+          success: false,
+          data: null,
+          message: `Ya existe un ensayo registrado con el código de lote '${String(candidateLote).trim()}'. Utilice un código diferente.`,
+          error: 'TRIAL_ALREADY_EXISTS',
+        });
       }
     }
 
@@ -450,7 +440,8 @@ const addTrialReading = async (req, res, next) => {
     verificarPermisoEdicion(existente, req);
     await ensayoRepository.asegurarEnSQLite(loteId);
 
-    const resultado = ensayosService.agregarLectura(loteId, req.body);
+    const usuarioAuth = extraerUsuarioDePeticion(req);
+    const resultado = ensayosService.agregarLectura(loteId, req.body, usuarioAuth);
     const min = Number(req.body.tiempo_minutos !== undefined ? req.body.tiempo_minutos : req.body.minutos);
     const trialSync = await ensayoRepository.registrarLectura(
       loteId,
@@ -486,7 +477,7 @@ const addTrialReading = async (req, res, next) => {
 };
 
 /**
- * Elimina un ensayo experimental (verificando propiedad)
+ * Elimina un ensayo experimental de SQLite y Neon (verificando propiedad)
  */
 const deleteTrial = async (req, res, next) => {
   try {
@@ -526,6 +517,13 @@ const deleteTrialReading = async (req, res, next) => {
   try {
     const { loteId, min } = req.params;
     const minNum = Number(min);
+    if (Number.isNaN(minNum) || minNum < 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'El minuto especificado para eliminar la lectura es inválido.',
+        error: 'VALIDATION_ERROR',
+      });
+    }
     const existente = await ensayoRepository.buscarPorIdOCodigo(loteId);
     if (!existente) {
       return res.status(404).json({
@@ -556,7 +554,6 @@ const deleteTrialReading = async (req, res, next) => {
       lecturas: updatedTrial.lecturas,
       intervaloMinutos: 15,
     });
-
     return res.status(200).json({
       success: true,
       data: {
@@ -587,11 +584,13 @@ const exportTrialData = async (req, res, next) => {
     const { loteId } = req.params;
     await ensayoRepository.asegurarEnSQLite(loteId);
     const formato = String(req.query.formato || 'csv').trim().toLowerCase();
-    const resultado = await ensayosService.exportarDatosEnsayo(loteId, formato);
+    const usuarioAuth = extraerUsuarioDePeticion(req);
+    const resultado = await ensayosService.exportarDatosEnsayo(loteId, formato, usuarioAuth);
+    const safeFilename = String(resultado.filename || 'ensayo').replace(/[^a-zA-Z0-9._-]/g, '_');
 
     if (resultado.tipo === 'json') {
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.setHeader('Content-Disposition', `attachment; filename="${resultado.filename}"`);
+      res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
       return res.status(200).json({
         success: true,
         data: resultado.data,
@@ -600,13 +599,13 @@ const exportTrialData = async (req, res, next) => {
 
     if (resultado.tipo === 'pdf') {
       res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader('Content-Disposition', `attachment; filename="${resultado.filename}"`);
+      res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
       res.setHeader('Content-Length', resultado.content.length);
       return res.status(200).send(resultado.content);
     }
 
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="${resultado.filename}"`);
+    res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
     return res.status(200).send(resultado.content);
   } catch (error) {
     if (error.statusCode) {
@@ -639,15 +638,24 @@ const updateTrial = async (req, res, next) => {
     verificarPermisoEdicion(existente, req);
     await ensayoRepository.asegurarEnSQLite(loteId);
 
+    const usuarioAuth = extraerUsuarioDePeticion(req);
     const estadoSolicitado = String(req.body?.estado || '').toLowerCase();
     let trial;
     if ((estadoSolicitado === 'finalizado' || estadoSolicitado === 'completado') && req.body?.viscosidad_final !== undefined && req.body?.viscosidad_final !== null) {
-      trial = await ensayoRepository.finalizar(loteId, Number(req.body.viscosidad_final));
+      const viscVal = Number(req.body.viscosidad_final);
+      if (Number.isNaN(viscVal) || viscVal < 50 || viscVal > 5500) {
+        return res.status(400).json({
+          success: false,
+          data: null,
+          message: 'La viscosidad final debe estar en el rango científico [50 - 5500 mPa·s].',
+          error: 'VALIDATION_ERROR',
+        });
+      }
+      trial = await ensayoRepository.finalizar(loteId, viscVal);
     } else {
-      const updatedLocal = ensayosService.actualizarEnsayo(loteId, req.body || {});
+      const updatedLocal = ensayosService.actualizarEnsayo(loteId, req.body || {}, usuarioAuth);
       trial = await ensayoRepository.guardar(updatedLocal);
     }
-
     return res.status(200).json({
       success: true,
       data: { trial },
@@ -705,11 +713,63 @@ const archiveTrial = async (req, res, next) => {
 };
 
 /**
+ * Finaliza un ensayo experimental registrando su viscosidad Brookfield final (verificando propiedad)
+ */
+const finalizeTrial = async (req, res, next) => {
+  try {
+    const { loteId } = req.params;
+    const existente = await ensayoRepository.buscarPorIdOCodigo(loteId);
+    if (!existente) {
+      return res.status(404).json({
+        success: false,
+        data: null,
+        message: `El ensayo '${loteId}' no existe.`,
+        error: 'TRIAL_NOT_FOUND',
+      });
+    }
+    verificarPermisoEdicion(existente, req);
+    await ensayoRepository.asegurarEnSQLite(loteId);
+
+    const rawVisco = req.body?.viscosidad_final !== undefined
+      ? req.body.viscosidad_final
+      : req.body?.viscosidad_final_mpas;
+    const viscNum = rawVisco !== undefined && rawVisco !== null && rawVisco !== '' ? Number(rawVisco) : null;
+    if (viscNum !== null && (Number.isNaN(viscNum) || viscNum < 50 || viscNum > 5500)) {
+      return res.status(400).json({
+        success: false,
+        data: null,
+        message: 'La viscosidad final debe estar en el rango científico [50 - 5500 mPa·s].',
+        error: 'VALIDATION_ERROR',
+      });
+    }
+
+    const trial = await ensayoRepository.finalizar(loteId, viscNum);
+    return res.status(200).json({
+      success: true,
+      data: { trial },
+      message: `Ensayo '${loteId}' finalizado y guardado exitosamente.`,
+      error: null,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        success: false,
+        data: null,
+        message: error.message,
+        error: error.errorCode || 'ERROR',
+      });
+    }
+    return next(error);
+  }
+};
+
+/**
  * Consulta la bitácora de auditoría de operaciones del sistema (Neon + fallback SQLite)
  */
 const getAuditLogs = async (req, res, next) => {
   try {
-    const limite = Number(req.query?.limit || 100);
+    const parsedLimit = parseInt(req.query?.limit, 10);
+    const limite = Math.max(1, Math.min(200, Number.isFinite(parsedLimit) ? parsedLimit : 100));
     const logs = await ensayoRepository.listarAuditoria(limite);
     return res.status(200).json({
       success: true,
@@ -738,6 +798,7 @@ module.exports = {
   createTrial,
   updateTrial,
   archiveTrial,
+  finalizeTrial,
   addTrialReading,
   deleteTrial,
   deleteTrialReading,

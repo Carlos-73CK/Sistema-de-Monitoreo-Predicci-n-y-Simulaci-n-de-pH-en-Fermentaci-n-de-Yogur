@@ -15,7 +15,7 @@ const LIMITES = {
   TEMPERATURA_C: { MIN: 20.0, MAX: 52.0, OPTIMA_MIN: 41.0, OPTIMA_MAX: 43.0 },
   INOCULO_PCT: { MIN: 0.5, MAX: 15.0, REFERENCIA_BAJA: 2.5, REFERENCIA_ALTA: 7.5 },
   VOLUMEN_ML: { MIN: 50.0, MAX: 5000.0, ESTANDAR: 250.0 },
-  MASA_INOCULO_G: { MIN: 0.5, MAX: 500.0, ESTANDAR: 18.75 },
+  MASA_INOCULO_G: { MIN: 0.25, MAX: 500.0, ESTANDAR: 18.75 },
   TIEMPO_MINUTOS: { MIN: 0, MAX: 720 }, // Hasta 12 horas máximo de monitoreo
   VISCOSIDAD_MPAS: { MIN: 50.0, MAX: 5500.0 },
   INDICE_REFRACCION_BRIX: { MIN: 3.0, MAX: 22.0 },
@@ -94,13 +94,13 @@ function validarParametrosSimulacion(params = {}) {
   const errores = [];
   const advertencias = [];
 
-  const tempRaw = params.temperatura_c !== undefined ? params.temperatura_c : params.temperatura;
-  const pctRaw = params.porcentaje_inoculo !== undefined ? params.porcentaje_inoculo : params.porcentajeInoculo;
-  const masaRaw = params.masa_inoculo_g !== undefined ? params.masa_inoculo_g : params.masa_inoculo;
-  const volRaw = params.volumen_ml !== undefined ? params.volumen_ml : (params.masa_leche !== undefined ? params.masa_leche : params.masaSolucionG);
+  const tempRaw = params.temperatura_c ?? params.temperaturaC ?? params.temperatura;
+  const pctRaw = params.porcentaje_inoculo ?? params.porcentajeInoculo;
+  const masaRaw = params.masa_inoculo_g ?? params.masaInoculoG ?? params.masa_inoculo;
+  const volRaw = params.volumen_ml ?? params.volumenMl ?? params.masa_leche ?? params.masaSolucionG;
   const sustratoRaw = params.tipo_sustrato || params.tipo_leche || params.tipoSustrato || 'vaca';
   const azucarRaw = params.tipo_azucar || params.tipoAzucar;
-  const ratioRaw = params.ratio_glucosa !== undefined ? params.ratio_glucosa : params.ratioGlucosa;
+  const ratioRaw = params.ratio_glucosa ?? params.ratioGlucosa;
 
   const temp = Number(tempRaw !== undefined ? tempRaw : 42);
   const vol = Number(volRaw !== undefined ? volRaw : LIMITES.VOLUMEN_ML.ESTANDAR);
@@ -270,8 +270,11 @@ function validarLoteFeedback(body = {}) {
   // 3. Validar condiciones de fermentación del lote
   const validacionParams = validarParametrosSimulacion({
     temperatura_c,
+    porcentaje_inoculo: body.porcentaje_inoculo ?? body.porcentajeInoculo,
     masa_inoculo_g,
     volumen_ml,
+    tipo_sustrato: body.tipo_sustrato ?? body.tipoSustrato,
+    tipo_azucar: body.tipo_azucar ?? body.tipoAzucar,
   });
 
   if (!validacionParams.esValido) {
@@ -279,8 +282,8 @@ function validarLoteFeedback(body = {}) {
   }
 
   // 4. Validar serie temporal de lecturas
-  if (!Array.isArray(lecturas) || lecturas.length < 2) {
-    errores.push('Debe proporcionar al menos 2 lecturas cronológicas del ensayo para que el modelo pueda aprender la cinética.');
+  if (!Array.isArray(lecturas) || lecturas.length < 2 || lecturas.length > 200) {
+    errores.push('Debe proporcionar entre 2 y 200 lecturas cronológicas del ensayo para que el modelo pueda aprender la cinética.');
     return {
       esValido: false,
       errores,

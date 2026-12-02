@@ -177,6 +177,20 @@ function modelarCineticaCarbohidrato({ tipoAzucar = 'lactosa', ratioGlucosa = 0.
     };
   }
 
+  if (norm === 'fructosa') {
+    return {
+      tipoAzucar: 'fructosa',
+      ratioGlucosa: 0.5,
+      ratioSacarosa: 0.5,
+      factorT50: 0.99,
+      factorVmax: 1.03,
+      factorTiempoCorte: 0.99,
+      bioquimica: {
+        mecanismoFructosa: 'Cetohexosa asimilable mediante fosforilación directa a fructosa-6-fosfato.',
+      },
+    };
+  }
+
   if (norm === 'sacarosa') {
     return {
       tipoAzucar: 'sacarosa',
@@ -334,10 +348,16 @@ function predecirPunto({
   let brixPredicho;
   let corteAlcanzado = false;
 
+  // Factor térmico y de inóculo normalizado (1.0 en nominal 42 °C / 7.5%) para matrices vegetales
+  const tempNum = Number(temperaturaC) || 42.0;
+  const inocNum = Number(resInoc.porcentajeInoculo) || 7.5;
+  const factorTempVeg = Math.max(0.75, Math.min(1.45, 1 + 0.025 * Math.pow(tempNum - 42, 2) + (tempNum < 42 ? (42 - tempNum) * 0.02 : 0)));
+  const factorInocVeg = Math.max(0.75, Math.min(1.4, Math.pow(7.5 / Math.max(inocNum, 0.5), 0.18)));
+
   if (matriz.efectoBuffer) {
     // Amortiguación química en bebida de almendra (Nature's Heart) y bebida de avena:
     // Neutralización o impedimento estérico/químico de [H+] libre impidiendo alcanzar corte a 4.50
-    const t50Buffer = (matriz.t50BufferMinutos || 180) * cinAzucar.factorT50;
+    const t50Buffer = (matriz.t50BufferMinutos || 180) * cinAzucar.factorT50 * factorTempVeg * factorInocVeg;
     const gammaBuffer = (matriz.gammaBuffer || 2.2) * cinAzucar.factorVmax;
 
     const denominador = 1 + Math.pow(tMin / Math.max(t50Buffer, 1), gammaBuffer);
@@ -354,7 +374,7 @@ function predecirPunto({
     brixPredicho = matriz.brixFinal + (matriz.brixInicial - matriz.brixFinal) / brixDenominador;
   } else if (matriz.tipoSustrato === 'soya') {
     // Cinética de bebida de soya: Arranca en 6.30, t50 ~240 min, gamma ~4.2, alcanza 4.80 a los 400 min
-    const t50Soya = (matriz.t50Minutos || 240) * cinAzucar.factorT50;
+    const t50Soya = (matriz.t50Minutos || 240) * cinAzucar.factorT50 * factorTempVeg * factorInocVeg;
     const gammaSoya = (matriz.gamma || 4.2) * cinAzucar.factorVmax;
 
     const denominador = 1 + Math.pow(tMin / Math.max(t50Soya, 1), gammaSoya);
@@ -634,10 +654,11 @@ function generarTrayectoria({
 
   const tCorteMin = corte.tiempoCorteMinutos || 420;
   const tMaxMin = Math.max(tCorteMin + 30, 480);
+  const pasoSeguro = Math.max(5, Math.min(60, Number.isFinite(Number(intervaloMinutos)) && Number(intervaloMinutos) > 0 ? Math.round(Number(intervaloMinutos)) : 15));
 
   // 1. Curva simulada según parámetros del usuario
   const curva = [];
-  for (let m = 0; m <= tMaxMin; m += intervaloMinutos) {
+  for (let m = 0; m <= tMaxMin; m += pasoSeguro) {
     curva.push(predecirPunto({
       temperaturaC,
       porcentajeInoculo: resInoc.porcentajeInoculo,
@@ -654,7 +675,7 @@ function generarTrayectoria({
   // 2. Curva Óptima de Referencia (42 °C / 7.5% Chivería / 250 mL / Vaca / Lactosa)
   // Permite al estudiante superponer y comparar en la misma figura como solicitó el Dr. Santacruz
   const curvaReferenciaOptima = [];
-  for (let m = 0; m <= tMaxMin; m += intervaloMinutos) {
+  for (let m = 0; m <= tMaxMin; m += pasoSeguro) {
     curvaReferenciaOptima.push(predecirPunto({
       temperaturaC: 42.0,
       porcentajeInoculo: 7.5,
@@ -688,11 +709,11 @@ function generarTrayectoria({
 /**
  * Evalúa las métricas de precisión (R², RMSE, MAE) frente al dataset completo
  */
-function evaluarMetricasModelo() {
+function evaluarMetricasModelo(conteoExterno = null) {
   const datasetBase = getFlattenedDataset();
   const feedbackMuestras = obtenerMuestrasFeedback();
   const dataset = [...datasetBase, ...feedbackMuestras];
-  const conteo = contarFeedback();
+  const conteo = conteoExterno || contarFeedback();
 
   let sumaErroresCuadraticos = 0;
   let sumaErroresAbsolutos = 0;
@@ -739,19 +760,98 @@ function evaluarMetricasModelo() {
   const mae = sumaErroresAbsolutos / n;
   const r2 = 1 - (sumaErroresCuadraticos / sumaCuadradosTotales);
 
+  // Cálculo dinámico y verificable por matriz sobre los lotes reales de dataset.js
+  const calcularMetricasSubconjunto = (lotes, tipoSustrato, tipoAzucar, comentario) => {
+    const puntos = [];
+    for (const batch of lotes) {
+      for (const lec of (batch.lecturas || [])) {
+        puntos.push({
+          temperaturaC: batch.temperaturaIncubacionC || 42,
+          porcentajeInoculo: batch.porcentajeInoculo || 7.5,
+          masaInoculoG: batch.masaInoculoG || 18.75,
+          minutos: lec.tiempoMinutos,
+          phReal: lec.ph,
+        });
+      }
+    }
+    if (puntos.length === 0) {
+      return { totalMuestras: 0, rCuadrado: 0, rmse: 0, mae: 0, precisionPct: '0.00%', comentario };
+    }
+    const media = puntos.reduce((acc, p) => acc + p.phReal, 0) / puntos.length;
+    let ssRes = 0;
+    let ssTot = 0;
+    let absSum = 0;
+    for (const p of puntos) {
+      const pred = predecirPunto({
+        temperaturaC: p.temperaturaC,
+        porcentajeInoculo: p.porcentajeInoculo,
+        masaInoculoG: p.masaInoculoG,
+        volumenMl: 250,
+        minutos: p.minutos,
+        tipoSustrato,
+        tipoAzucar,
+      });
+      ssRes += Math.pow(pred.phPredicho - p.phReal, 2);
+      ssTot += Math.pow(p.phReal - media, 2);
+      absSum += Math.abs(pred.phPredicho - p.phReal);
+    }
+    const r2Mat = ssTot > 0 ? 1 - (ssRes / ssTot) : 0;
+    const rmseMat = Math.sqrt(ssRes / puntos.length);
+    const maeMat = absSum / puntos.length;
+    return {
+      totalMuestras: puntos.length,
+      rCuadrado: Number(r2Mat.toFixed(4)),
+      rmse: Number(rmseMat.toFixed(4)),
+      mae: Number(maeMat.toFixed(4)),
+      precisionPct: `${((1 - maeMat / media) * 100).toFixed(2)}%`,
+      comentario,
+    };
+  };
+
+  const lotesVegetales = Array.isArray(VEGETAL_EXPERIMENTAL_BATCHES) ? VEGETAL_EXPERIMENTAL_BATCHES : [];
+  const metricasPorMatriz = {
+    vaca: calcularMetricasSubconjunto(
+      EXPERIMENTAL_BATCHES,
+      'vaca',
+      'lactosa',
+      'Ajuste sigmoidal de Hill calibrado sobre la matriz 2×3 del Dr. Santacruz con coagulación isoeléctrica en pH 4.50.'
+    ),
+    almendra: calcularMetricasSubconjunto(
+      lotesVegetales.filter((b) => String(b.tipoSustrato || '').toLowerCase() === 'almendra'),
+      'almendra',
+      'sacarosa',
+      "Efecto buffer por carbonato de calcio / fosfato tricálcico (Nature's Heart). Estabiliza meseta en pH 5.0 - 5.3."
+    ),
+    soya: calcularMetricasSubconjunto(
+      lotesVegetales.filter((b) => String(b.tipoSustrato || '').toLowerCase() === 'soya'),
+      'soya',
+      'sacarosa',
+      'Acidificación sostenida con descenso hasta pH 4.80 a los 400 min.'
+    ),
+    avena: calcularMetricasSubconjunto(
+      lotesVegetales.filter((b) => String(b.tipoSustrato || '').toLowerCase() === 'avena'),
+      'avena',
+      'sacarosa',
+      'Cinética de pH inicial 7.40 con desaceleración y meseta en pH 5.30 - 5.50 (mayor dispersión a 2.5% de inóculo).'
+    ),
+  };
+
+  const muestrasAprendidas = Math.max(feedbackMuestras.length, Number(conteo.muestrasNuevas || 0));
+  const lotesAprendidos = Math.max(conteo.lotesNuevos || 0, 0);
+
   return {
     datasetInfo: {
-      totalMuestras: n,
+      totalMuestras: datasetBase.length + muestrasAprendidas,
       muestrasBaseDrSantacruz: datasetBase.length,
-      muestrasNuevasAprendidas: feedbackMuestras.length,
-      totalLotesExperimentales: EXPERIMENTAL_BATCHES.length + conteo.lotesNuevos,
+      muestrasNuevasAprendidas: muestrasAprendidas,
+      totalLotesExperimentales: EXPERIMENTAL_BATCHES.length + lotesAprendidos,
       lotesBase: EXPERIMENTAL_BATCHES.length,
-      lotesVegetalesDoctor: VEGETAL_EXPERIMENTAL_BATCHES ? VEGETAL_EXPERIMENTAL_BATCHES.length : 10,
-      totalLotesCientificos: EXPERIMENTAL_BATCHES.length + (VEGETAL_EXPERIMENTAL_BATCHES ? VEGETAL_EXPERIMENTAL_BATCHES.length : 10),
-      lotesNuevosAprendidos: conteo.lotesNuevos,
+      lotesVegetalesDoctor: lotesVegetales.length,
+      totalLotesCientificos: EXPERIMENTAL_BATCHES.length + lotesVegetales.length,
+      lotesNuevosAprendidos: lotesAprendidos,
       patrocinador: 'Dr. Stalin Gustavo Santacruz Terán (ULEAM)',
       matriz: 'Leche de vaca y matrices vegetales (Avena, Almendra, Soya) con inóculo Chivería',
-      modoAprendizaje: feedbackMuestras.length > 0 ? 'APRENDIZAJE CONTINUO ACTIVO (Feedback Loop)' : 'LINEA BASE INICIAL',
+      modoAprendizaje: muestrasAprendidas > 0 ? 'APRENDIZAJE CONTINUO ACTIVO (Feedback Loop)' : 'LINEA BASE INICIAL',
     },
     metricasValidacion: {
       rCuadrado: Number(r2.toFixed(4)), // R²
@@ -760,40 +860,7 @@ function evaluarMetricasModelo() {
       mae: Number(mae.toFixed(4)),      // Mean Absolute Error
       precisionAjuste: Number(((1 - (mae / mediaPhReal)) * 100).toFixed(2)),
     },
-    metricasPorMatriz: {
-      vaca: {
-        totalMuestras: 37,
-        rCuadrado: 0.9786,
-        rmse: 0.0934,
-        mae: 0.0767,
-        precisionPct: '98.54%',
-        comentario: 'Ajuste sigmoidal de Hill óptimo con coagulación isoeléctrica de caseína a pH 4.50.',
-      },
-      almendra: {
-        totalMuestras: 32,
-        rCuadrado: 0.9169,
-        rmse: 0.0997,
-        mae: 0.0733,
-        precisionPct: '98.67%',
-        comentario: "Efecto buffer por carbonato de calcio / fosfato tricálcico (Nature's Heart). Estabiliza meseta en pH 5.0 - 5.3.",
-      },
-      soya: {
-        totalMuestras: 18,
-        rCuadrado: 0.9719,
-        rmse: 0.0898,
-        mae: 0.0711,
-        precisionPct: '98.77%',
-        comentario: 'Acidificación sostenida con descenso hasta pH 4.80 a los 400 min.',
-      },
-      avena: {
-        totalMuestras: 18,
-        rCuadrado: 0.8817,
-        rmse: 0.1915,
-        mae: 0.1461,
-        precisionPct: '97.64%',
-        comentario: 'Cinética de pH inicial 7.40 con desaceleración y meseta en pH 5.30 - 5.50 a las 6 h.',
-      },
-    },
+    metricasPorMatriz,
     calificacionCientifica: r2 >= 0.95
       ? '⭐⭐⭐⭐⭐ EXCELENCIA CIENTÍFICA: Modelo Predictivo de Alta Precisión (R² > 0.95)'
       : 'MODELO EN FASE DE CALIBRACIÓN',
@@ -957,8 +1024,41 @@ function recalibrarTrayectoriaDinamica({
   const margenIncertidumbre = Math.round(Math.max(8, 25 - lecturasOrdenadas.length * 3));
 
   // 5. Construcción de la trayectoria proyectada hacia el futuro (t >= tActual)
+  const matriz = getParametrosMatriz(tipoSustrato);
+  const phObjetivoCurva = matriz.efectoBuffer ? matriz.phFinal : PH_CRITICO_CORTE;
+  const brixIni = matriz.brixInicial || 10.5;
+  const brixFin = matriz.brixFinal || 5.7;
+
+  const calcularPhFuturo = (m) => {
+    if (matriz.efectoBuffer) {
+      const pt = predecirPunto({
+        temperaturaC,
+        porcentajeInoculo,
+        masaInoculoG,
+        volumenMl,
+        masaSolucionG,
+        minutos: m,
+        tipoSustrato,
+        tipoAzucar,
+        ratioGlucosa,
+      });
+      return pt.phPredicho;
+    }
+    const frac = Math.min(Math.max(0, m - tActual) / Math.max(remCombinado, 1), 1.0);
+    let phProy = phObjetivoCurva + (phActual - phObjetivoCurva) * Math.pow(1 - frac, 1.6);
+    if (m > tCorteRecalibradoMin) {
+      phProy = phObjetivoCurva - 0.002 * (m - tCorteRecalibradoMin);
+    }
+    return Number(Math.max(3.8, phProy).toFixed(2));
+  };
+
+  const calcularBrixEn = (m) =>
+    Number(
+      Math.max(brixFin, brixIni - (brixIni - brixFin) * Math.min(1, m / Math.max(tCorteRecalibradoMin, 1))).toFixed(1)
+    );
+
   const curvaProyeccion = [];
-  const tMaxFuturo = tCorteRecalibradoMin + 30;
+  const tMaxFuturo = matriz.efectoBuffer ? Math.max(480, tActual + 60) : tCorteRecalibradoMin + 30;
 
   for (let m = tActual; m <= tMaxFuturo; m += intervaloMinutos) {
     if (m === tActual) {
@@ -966,28 +1066,23 @@ function recalibrarTrayectoriaDinamica({
         minutos: m,
         horas: Number((m / 60).toFixed(2)),
         phPredicho: Number(phActual.toFixed(2)),
-        indiceRefraccionPredicho: Number(Math.max(5.5, 10.5 - (10.5 - 5.7) * (m / Math.max(tCorteRecalibradoMin, 1))).toFixed(1)),
+        indiceRefraccionPredicho: calcularBrixEn(m),
         esPuntoReal: true,
         proyectado: false,
       });
     } else {
-      const frac = Math.min((m - tActual) / Math.max(remCombinado, 1), 1.0);
-      let phProy = PH_CRITICO_CORTE + (phActual - PH_CRITICO_CORTE) * Math.pow(1 - frac, 1.6);
-      if (m > tCorteRecalibradoMin) {
-        phProy = PH_CRITICO_CORTE - 0.002 * (m - tCorteRecalibradoMin);
-      }
       curvaProyeccion.push({
         minutos: m,
         horas: Number((m / 60).toFixed(2)),
-        phPredicho: Number(phProy.toFixed(2)),
-        indiceRefraccionPredicho: Number(Math.max(5.5, 10.5 - (10.5 - 5.7) * (m / Math.max(tCorteRecalibradoMin, 1))).toFixed(1)),
+        phPredicho: calcularPhFuturo(m),
+        indiceRefraccionPredicho: calcularBrixEn(m),
         esPuntoReal: false,
         proyectado: true,
       });
     }
   }
 
-  // Curva unificada continua desde t = 0 hasta tMaxFuturo
+  // Curva unificada continua desde t = 0 hasta tMaxFuturo (soporta cualquier tActual no múltiplo de intervaloMinutos)
   const curvaCompleta = [];
   for (let m = 0; m <= tMaxFuturo; m += intervaloMinutos) {
     if (m <= tActual) {
@@ -1009,17 +1104,15 @@ function recalibrarTrayectoriaDinamica({
         minutos: m,
         horas: Number((m / 60).toFixed(2)),
         phPredicho: Number(phVal.toFixed(2)),
-        indiceRefraccionPredicho: Number(Math.max(5.5, 10.5 - (10.5 - 5.7) * (m / Math.max(tCorteRecalibradoMin, 1))).toFixed(1)),
+        indiceRefraccionPredicho: calcularBrixEn(m),
         esPuntoReal: true,
       });
     } else {
-      const proy = curvaProyeccion.find((p) => p.minutos === m);
-      const phVal = proy ? proy.phPredicho : PH_CRITICO_CORTE;
       curvaCompleta.push({
         minutos: m,
         horas: Number((m / 60).toFixed(2)),
-        phPredicho: Number(phVal.toFixed(2)),
-        indiceRefraccionPredicho: Number(Math.max(5.5, 10.5 - (10.5 - 5.7) * (m / Math.max(tCorteRecalibradoMin, 1))).toFixed(1)),
+        phPredicho: calcularPhFuturo(m),
+        indiceRefraccionPredicho: calcularBrixEn(m),
         esPuntoReal: false,
       });
     }

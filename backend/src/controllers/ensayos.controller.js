@@ -17,27 +17,8 @@ const normalizeTipoSustrato = (tipoSustrato = '', sustratoPersonalizado = '') =>
   return String(tipoSustrato || 'otra').trim() || 'otra';
 };
 
-function verificarPropiedadEnsayo(trial, req) {
-  if (!trial) return;
-  const actorEmail = String(req.user?.email || '').trim().toLowerCase();
-  const ownerEmail = String(trial.usuario_email || '').trim().toLowerCase();
-  const esReferencia =
-    Boolean(trial.es_referencia_cientifica) ||
-    String(trial.lote_id || trial.codigo || '').startsWith('LOTE-CHV-00');
-
-  if (esReferencia && actorEmail !== ownerEmail) {
-    const err = new Error('Este lote de referencia ULEAM está protegido en modo solo lectura.');
-    err.statusCode = 403;
-    err.errorCode = 'PRIVACY_FORBIDDEN';
-    throw err;
-  }
-
-  if (actorEmail && ownerEmail && ownerEmail !== 'laboratorio@uleam.edu.ec' && actorEmail !== ownerEmail) {
-    const err = new Error(`Acceso denegado: este lote pertenece a '${ownerEmail}' y solo su autor puede modificarlo.`);
-    err.statusCode = 403;
-    err.errorCode = 'PRIVACY_FORBIDDEN';
-    throw err;
-  }
+function verificarPropiedadEnsayo(trial, req, accion = 'modificar') {
+  return ensayosService.verificarPermisoMutacion(trial, req.user, accion);
 }
 
 const mapEnsayo = (ensayo) => ({
@@ -88,7 +69,7 @@ const mapLectura = (lectura) => ({
 /**
  * Consulta y lista todos los ensayos ordenados por fecha de creación descendente
  */
-const listarEnsayos = async (req, res) => {
+const listarEnsayos = async (req, res, next) => {
   try {
     const trials = await ensayoRepository.listar(req.query?.usuario_email || null);
     return res.status(200).json({
@@ -98,19 +79,14 @@ const listarEnsayos = async (req, res) => {
       error: null,
     });
   } catch (error) {
-    return res.status(500).json({
-      success: false,
-      data: null,
-      message: 'No fue posible listar los ensayos.',
-      error: error.message,
-    });
+    return next(error);
   }
 };
 
 /**
  * Obtiene el detalle de un ensayo junto con su serie temporal ordenada de lecturas
  */
-const obtenerEnsayoPorId = async (req, res) => {
+const obtenerEnsayoPorId = async (req, res, next) => {
   const { id } = req.params;
 
   try {
@@ -134,12 +110,7 @@ const obtenerEnsayoPorId = async (req, res) => {
       error: null,
     });
   } catch (error) {
-    return res.status(500).json({
-      success: false,
-      data: null,
-      message: 'No fue posible obtener el ensayo.',
-      error: error.message,
-    });
+    return next(error);
   }
 };
 
@@ -211,7 +182,7 @@ const crearEnsayo = async (req, res) => {
       verificarPropiedadEnsayo(existente, req);
     }
 
-    // 1. Crear en el servicio local (con predicción cinética inicial y registro en SQLite)
+    // Crear en servicio unificado (SQLite + replicación automática a Neon)
     const resultado = ensayosService.crearNuevoEnsayo({
       lote_id: codigoFinal,
       investigador: investigador || req.user?.nombre || 'Investigador ULEAM',
@@ -226,14 +197,11 @@ const crearEnsayo = async (req, res) => {
       volumen_ml: volumenMlNum,
     }, req.user);
 
-    // 2. Si Neon PostgreSQL está configurado, replicar mediante repositorio transaccional
-    if (pool.isNeonConfigured()) {
-      await ensayoRepository.guardar(resultado.trial);
-    }
+    const trialSync = await ensayoRepository.guardar(resultado.trial);
 
     return res.status(201).json({
       success: true,
-      data: mapEnsayo(resultado.trial),
+      data: mapEnsayo(trialSync),
       message: pool.isNeonConfigured()
         ? 'Ensayo creado y sincronizado con Neon PostgreSQL y SQLite.'
         : 'Ensayo creado correctamente en SQLite local.',
@@ -268,7 +236,7 @@ const actualizarEnsayo = async (req, res) => {
     verificarPropiedadEnsayo(existente, req);
     await ensayoRepository.asegurarEnSQLite(id);
 
-    const actualizado = ensayosService.actualizarEnsayo(id, req.body || {});
+    const actualizado = ensayosService.actualizarEnsayo(id, req.body || {}, req.user);
     if (pool.isNeonConfigured()) {
       await ensayoRepository.guardar(actualizado);
     }
@@ -320,12 +288,16 @@ const agregarLectura = async (req, res) => {
     verificarPropiedadEnsayo(existente, req);
     await ensayoRepository.asegurarEnSQLite(id);
 
-    const resultado = ensayosService.agregarLectura(id, {
-      tiempo_minutos: minutosValor,
-      ph: phValor,
-      temperatura: temperaturaValor,
-      indice_refraccion: refraccionValor,
-    });
+    const resultado = ensayosService.agregarLectura(
+      id,
+      {
+        tiempo_minutos: minutosValor,
+        ph: phValor,
+        temperatura: temperaturaValor,
+        indice_refraccion: refraccionValor,
+      },
+      req.user
+    );
 
     if (pool.isNeonConfigured()) {
       await ensayoRepository.registrarLectura(
@@ -411,7 +383,7 @@ const finalizarEnsayo = async (req, res) => {
       success: false,
       data: null,
       message: error.message || 'No fue posible finalizar el ensayo.',
-      error: error.errorCode || error.message,
+      error: error.errorCode || 'FINALIZE_ERROR',
     });
   }
 };
@@ -444,7 +416,7 @@ const archivarEnsayo = async (req, res) => {
     return res.status(200).json({
       success: true,
       data: mapEnsayo(archivado),
-      message: `Ensayo '${archivado.codigo}' archivado correctamente.`,
+      message: `Ensayo '${archivado.lote_id}' archivado correctamente.`,
       error: null,
     });
   } catch (error) {
