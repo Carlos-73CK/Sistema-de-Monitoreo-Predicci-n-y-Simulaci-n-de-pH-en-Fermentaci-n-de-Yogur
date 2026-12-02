@@ -1,4 +1,4 @@
-import React, { useContext, useState, useEffect } from 'react';
+import React, { useContext, useState, useEffect, useRef } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -14,6 +14,7 @@ import {
 import { AuthContext } from '../context/AuthContext';
 import authService from '../services/authService';
 import { getSavedBaseUrl, setCustomBaseUrl, DEFAULT_HOST_IP } from '../services/api';
+import { scrollToTop } from '../utils/scrollHelper';
 import FooterBar from '../components/common/FooterBar';
 import ScientificIcon from '../components/common/ScientificIcons';
 import theme from '../styles/theme';
@@ -24,8 +25,16 @@ export default function LoginScreen({ navigation }) {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [recordarSesion, setRecordarSesion] = useState(true);
+  const [recordarUnClic, setRecordarUnClic] = useState(false);
+  const [savedProfiles, setSavedProfiles] = useState([]);
   const [cargando, setCargando] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const scrollViewRef = useRef(null);
+
+  const mostrarErrorLogin = (msg) => {
+    setErrorMsg(msg);
+    scrollToTop(scrollViewRef);
+  };
 
   // Estado para modal de configuración de IP del servidor
   const [showServerModal, setShowServerModal] = useState(false);
@@ -40,7 +49,20 @@ export default function LoginScreen({ navigation }) {
       setServerUrlInput(url);
     };
     loadUrl();
+    authService.getSavedProfiles().then(setSavedProfiles).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    const unsubscribe = navigation?.addListener?.('focus', () => {
+      authService.getSavedProfiles().then(setSavedProfiles).catch(() => {});
+    });
+    return unsubscribe;
+  }, [navigation]);
+
+  const handleRemoveSavedProfile = async (email) => {
+    const updated = await authService.removeSavedProfile(email);
+    setSavedProfiles(updated);
+  };
 
   const handleSaveServerUrl = async (urlToSave) => {
     const saved = await setCustomBaseUrl(urlToSave);
@@ -57,15 +79,15 @@ export default function LoginScreen({ navigation }) {
     setIdentificador(userId);
     setPassword(userPassword);
     setErrorMsg('');
-    doLogin(userId, userPassword);
+    doLogin(userId, userPassword, true);
   };
 
-  const doLogin = async (overrideId, overridePassword) => {
+  const doLogin = async (overrideId, overridePassword, skipSaveFlag = false) => {
     const idToUse = (overrideId !== undefined ? overrideId : identificador).trim();
     const passToUse = overridePassword !== undefined ? overridePassword : password;
 
     if (!idToUse || !passToUse) {
-      setErrorMsg('⚠️ Ingrese su correo institucional (o nombre de usuario) y contraseña.');
+      mostrarErrorLogin('⚠️ Ingrese su correo institucional (o nombre de usuario) y contraseña.');
       return;
     }
 
@@ -75,17 +97,28 @@ export default function LoginScreen({ navigation }) {
 
       const res = await authService.login(idToUse, passToUse);
       if (res && res.data) {
+        if (!skipSaveFlag && recordarUnClic) {
+          const updated = await authService.saveRememberedProfile({
+            nombre: res.data.user?.nombre,
+            apellidos: res.data.user?.apellidos,
+            username: res.data.user?.username,
+            email: res.data.user?.email || idToUse,
+            rol: res.data.user?.rol || 'investigador',
+            password: passToUse,
+          });
+          setSavedProfiles(updated);
+        }
         await login(res.data.token, res.data.user, recordarSesion);
       } else {
-        setErrorMsg('⚠️ ' + (res?.message || 'Error al iniciar sesión.'));
+        mostrarErrorLogin('⚠️ ' + (res?.message || 'Error al iniciar sesión.'));
       }
     } catch (error) {
       console.warn('[LoginScreen] Error:', error);
       const serverMsg = error.response?.data?.message;
       if (serverMsg) {
-        setErrorMsg('⚠️ ' + serverMsg);
+        mostrarErrorLogin('⚠️ ' + serverMsg);
       } else {
-        setErrorMsg('⚠️ No se pudo conectar con el servidor backend. Verifique su conexión de red.');
+        mostrarErrorLogin('⚠️ No se pudo conectar con el servidor backend. Verifique su conexión de red.');
       }
     } finally {
       setCargando(false);
@@ -98,6 +131,7 @@ export default function LoginScreen({ navigation }) {
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       <ScrollView
+        ref={scrollViewRef}
         style={styles.scrollView}
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
@@ -146,47 +180,43 @@ export default function LoginScreen({ navigation }) {
             </Pressable>
           </View>
 
-          {/* Tarjeta de Cuentas Rápidas de Laboratorio */}
-          <View style={styles.quickAccessCard}>
-            <View style={styles.qaHeaderRow}>
-              <ScientificIcon name="spark" size={14} color="#0369A1" style={{ marginRight: 6 }} />
-              <Text style={styles.quickAccessTitle}>Acceso Rápido de Laboratorio (1-Clic):</Text>
+          {/* Cuentas recordadas con 1-Clic SOLO en este dispositivo */}
+          {savedProfiles.length > 0 && (
+            <View style={styles.quickAccessCard}>
+              <View style={styles.qaHeaderRow}>
+                <ScientificIcon name="spark" size={14} color="#0369A1" style={{ marginRight: 6 }} />
+                <Text style={styles.quickAccessTitle}>Cuentas guardadas en este dispositivo (1-Clic):</Text>
+              </View>
+              <View style={styles.quickButtonsCol}>
+                {savedProfiles.map((prof) => (
+                  <View key={prof.email} style={styles.savedAccountRow}>
+                    <Pressable
+                      style={[styles.quickButton, { flex: 1 }]}
+                      onPress={() => quickFillAndLogin(prof.email, prof.password)}
+                      disabled={cargando}
+                    >
+                      <ScientificIcon name="user" size={15} color="#0369A1" style={{ marginRight: 8 }} />
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.quickButtonText} numberOfLines={1}>
+                          {prof.nombre || prof.email}
+                        </Text>
+                        <Text style={styles.savedAccountSub} numberOfLines={1}>
+                          {prof.email}
+                        </Text>
+                      </View>
+                    </Pressable>
+                    <Pressable
+                      style={styles.savedAccountForgetBtn}
+                      onPress={() => handleRemoveSavedProfile(prof.email)}
+                      accessibilityLabel={`Olvidar cuenta ${prof.email}`}
+                    >
+                      <Text style={styles.savedAccountForgetText}>✕</Text>
+                    </Pressable>
+                  </View>
+                ))}
+              </View>
             </View>
-            <View style={styles.quickButtonsCol}>
-              <Pressable
-                style={styles.quickButton}
-                onPress={() => quickFillAndLogin('dr.santacruz@uleam.edu.ec', 'santacruz2026')}
-                disabled={cargando}
-              >
-                <ScientificIcon name="microscope" size={15} color="#0369A1" style={{ marginRight: 8 }} />
-                <Text style={styles.quickButtonText}>
-                  Dr. Stalin Santacruz (Docente / Inv. Principal)
-                </Text>
-              </Pressable>
-
-              <Pressable
-                style={styles.quickButton}
-                onPress={() => quickFillAndLogin('carlos.delgado@uleam.edu.ec', 'carlos2026')}
-                disabled={cargando}
-              >
-                <ScientificIcon name="user" size={15} color="#0369A1" style={{ marginRight: 8 }} />
-                <Text style={styles.quickButtonText}>
-                  Carlos Delgado (Investigador Titular)
-                </Text>
-              </Pressable>
-
-              <Pressable
-                style={styles.quickButton}
-                onPress={() => quickFillAndLogin('estudiante@uleam.edu.ec', 'estudiante2026')}
-                disabled={cargando}
-              >
-                <ScientificIcon name="dna" size={15} color="#0369A1" style={{ marginRight: 8 }} />
-                <Text style={styles.quickButtonText}>
-                  Estudiante ULEAM (Tesista / Prácticas)
-                </Text>
-              </Pressable>
-            </View>
-          </View>
+          )}
 
           {/* Tarjeta del Formulario */}
           <View style={styles.formCard}>
@@ -204,7 +234,7 @@ export default function LoginScreen({ navigation }) {
               <Text style={styles.label}>Correo institucional o Nombre de usuario</Text>
               <TextInput
                 style={styles.input}
-                placeholder="usuario@uleam.edu.ec o carlos.delgado"
+                placeholder="usuario@uleam.edu.ec"
                 placeholderTextColor={theme.colors.textMuted}
                 autoCapitalize="none"
                 value={identificador}
@@ -246,13 +276,27 @@ export default function LoginScreen({ navigation }) {
                     <ScientificIcon name="check" size={12} color="#FFFFFF" />
                   ) : null}
                 </View>
-                <Text style={styles.rememberText}>Recordar sesión</Text>
+                <Text style={styles.rememberText}>Mantener sesión activa</Text>
               </Pressable>
 
               <Pressable onPress={() => navigation.navigate('RecuperarPassword')}>
                 <Text style={styles.forgotPassLink}>¿Olvidaste tu contraseña?</Text>
               </Pressable>
             </View>
+
+            <Pressable
+              style={styles.oneClickOptInRow}
+              onPress={() => setRecordarUnClic(!recordarUnClic)}
+            >
+              <View style={[styles.checkbox, recordarUnClic && styles.checkboxActive]}>
+                {recordarUnClic ? (
+                  <ScientificIcon name="check" size={12} color="#FFFFFF" />
+                ) : null}
+              </View>
+              <Text style={styles.oneClickOptInText}>
+                Recordar para iniciar con un solo clic (solo en este dispositivo)
+              </Text>
+            </Pressable>
 
             <Pressable
               style={[styles.button, styles.primaryButton, cargando && styles.buttonDisabled]}
@@ -756,5 +800,46 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: '#FFFFFF',
     fontWeight: '700',
+  },
+  savedAccountRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  savedAccountSub: {
+    fontSize: 10.5,
+    color: '#475569',
+  },
+  savedAccountForgetBtn: {
+    width: 30,
+    height: 36,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#FCA5A5',
+    backgroundColor: '#FEF2F2',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  savedAccountForgetText: {
+    color: '#B91C1C',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  oneClickOptInRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 16,
+    backgroundColor: '#F8FAFC',
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+  },
+  oneClickOptInText: {
+    flex: 1,
+    fontSize: 12,
+    color: '#334155',
+    fontWeight: '600',
   },
 });

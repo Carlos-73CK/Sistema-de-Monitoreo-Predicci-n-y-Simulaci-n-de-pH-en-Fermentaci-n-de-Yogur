@@ -2,6 +2,7 @@ import api, { isNetworkError } from './api';
 import storage from '../utils/storage';
 
 const LOCAL_USERS_KEY = '@prediyogur_local_users';
+const SAVED_PROFILES_KEY = '@prediyogur_saved_profiles';
 
 /**
  * Cuentas científicas base preconfiguradas para funcionamiento autónomo local
@@ -279,6 +280,54 @@ export const authService = {
         },
       };
     }
+  },
+
+  /**
+   * Obtiene los perfiles guardados por el usuario SOLO en este dispositivo para inicio rápido (1 clic)
+   */
+  getSavedProfiles: async () => {
+    try {
+      const raw = await storage.getItem(SAVED_PROFILES_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (e) {
+      return [];
+    }
+  },
+
+  /**
+   * Guarda localmente un perfil con consentimiento explícito del usuario ("Recordar para iniciar con un solo clic")
+   */
+  saveRememberedProfile: async ({ nombre, apellidos = '', username = '', email, rol = 'investigador', password }) => {
+    if (!email || !password) return [];
+    const cleanEmail = String(email).trim().toLowerCase();
+    const actual = await authService.getSavedProfiles();
+    const filtrados = actual.filter((p) => String(p.email || '').toLowerCase() !== cleanEmail);
+    const nuevo = {
+      nombre: nombre || cleanEmail.split('@')[0],
+      apellidos,
+      username,
+      email: cleanEmail,
+      rol,
+      password,
+      guardadoEn: new Date().toISOString(),
+    };
+    const lista = [nuevo, ...filtrados].slice(0, 8);
+    await storage.setItem(SAVED_PROFILES_KEY, JSON.stringify(lista));
+    return lista;
+  },
+
+  /**
+   * Olvida un perfil guardado localmente en este dispositivo
+   */
+  removeSavedProfile: async (email) => {
+    if (!email) return [];
+    const cleanEmail = String(email).trim().toLowerCase();
+    const actual = await authService.getSavedProfiles();
+    const filtrados = actual.filter((p) => String(p.email || '').toLowerCase() !== cleanEmail);
+    await storage.setItem(SAVED_PROFILES_KEY, JSON.stringify(filtrados));
+    return filtrados;
   },
 };
 

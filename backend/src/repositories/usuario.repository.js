@@ -24,6 +24,23 @@ const {
   registrarSincronizacionSQLite,
 } = require('../ai/sqliteStore');
 
+function hidratarUsuarioNeonASQLite(pgUser) {
+  if (!pgUser) return null;
+  crearUsuarioSQLite({
+    nombre: pgUser.nombre,
+    apellidos: pgUser.apellidos,
+    username: pgUser.username,
+    correo: pgUser.correo || pgUser.email,
+    contrasenaHash: pgUser.contrasena || pgUser.password_hash,
+    rol: pgUser.rol,
+    intentos_fallidos: pgUser.intentos_fallidos || 0,
+    bloqueado_hasta: pgUser.bloqueado_hasta ? new Date(pgUser.bloqueado_hasta).toISOString() : null,
+    reset_token: pgUser.reset_token || null,
+    reset_token_expira: pgUser.reset_token_expira ? new Date(pgUser.reset_token_expira).toISOString() : null,
+  });
+  return buscarUsuarioPorEmailSQLite(pgUser.correo || pgUser.email);
+}
+
 /**
  * Busca un usuario por correo electrónico (insensible a mayúsculas)
  * @param {string} email
@@ -38,23 +55,14 @@ async function buscarPorEmail(email) {
     try {
       const pgRes = await pool.query(
         `SELECT id, sqlite_id, nombre, apellidos, username, email AS correo, password_hash AS contrasena,
-                rol, estado_cuenta, intentos_fallidos, bloqueado_hasta, activo, created_at AS creado_en
+                rol, estado_cuenta, intentos_fallidos, bloqueado_hasta, reset_token, reset_token_expira, activo, created_at AS creado_en
          FROM usuarios
          WHERE LOWER(email) = LOWER($1) AND deleted_at IS NULL
          LIMIT 1`,
         [emailLimpio]
       );
       if (pgRes.rowCount > 0) {
-        const pgUser = pgRes.rows[0];
-        crearUsuarioSQLite({
-          nombre: pgUser.nombre,
-          apellidos: pgUser.apellidos,
-          username: pgUser.username,
-          correo: pgUser.correo,
-          contrasenaHash: pgUser.contrasena,
-          rol: pgUser.rol,
-        });
-        usuario = buscarUsuarioPorEmailSQLite(emailLimpio);
+        usuario = hidratarUsuarioNeonASQLite(pgRes.rows[0]);
       }
     } catch (err) {
       console.warn(`[UsuarioRepo] Fallback a SQLite en buscarPorEmail(${emailLimpio}): ${err.message}`);
@@ -71,7 +79,27 @@ async function buscarPorEmail(email) {
 async function buscarPorUsername(username) {
   if (!username) return null;
   const userLimpio = String(username).trim().toLowerCase();
-  return buscarUsuarioPorUsernameSQLite(userLimpio);
+  let usuario = buscarUsuarioPorUsernameSQLite(userLimpio);
+
+  if (!usuario && pool.isNeonConfigured()) {
+    try {
+      const pgRes = await pool.query(
+        `SELECT id, sqlite_id, nombre, apellidos, username, email AS correo, password_hash AS contrasena,
+                rol, estado_cuenta, intentos_fallidos, bloqueado_hasta, reset_token, reset_token_expira, activo, created_at AS creado_en
+         FROM usuarios
+         WHERE LOWER(username) = LOWER($1) AND deleted_at IS NULL
+         LIMIT 1`,
+        [userLimpio]
+      );
+      if (pgRes.rowCount > 0) {
+        usuario = hidratarUsuarioNeonASQLite(pgRes.rows[0]);
+      }
+    } catch (err) {
+      console.warn(`[UsuarioRepo] Fallback a SQLite en buscarPorUsername(${userLimpio}): ${err.message}`);
+    }
+  }
+
+  return usuario;
 }
 
 /**
@@ -83,11 +111,11 @@ async function buscarPorIdentificador(identificador) {
   const idLimpio = String(identificador).trim().toLowerCase();
   let usuario = buscarUsuarioPorIdentificadorSQLite(idLimpio);
 
-  if (!usuario && pool.isNeonConfigured()) {
+  if (pool.isNeonConfigured()) {
     try {
       const pgRes = await pool.query(
         `SELECT id, sqlite_id, nombre, apellidos, username, email AS correo, password_hash AS contrasena,
-                rol, estado_cuenta, intentos_fallidos, bloqueado_hasta, activo, created_at AS creado_en
+                rol, estado_cuenta, intentos_fallidos, bloqueado_hasta, reset_token, reset_token_expira, activo, created_at AS creado_en
          FROM usuarios
          WHERE (LOWER(email) = LOWER($1) OR LOWER(username) = LOWER($1))
            AND deleted_at IS NULL
@@ -95,16 +123,7 @@ async function buscarPorIdentificador(identificador) {
         [idLimpio]
       );
       if (pgRes.rowCount > 0) {
-        const pgUser = pgRes.rows[0];
-        crearUsuarioSQLite({
-          nombre: pgUser.nombre,
-          apellidos: pgUser.apellidos,
-          username: pgUser.username,
-          correo: pgUser.correo,
-          contrasenaHash: pgUser.contrasena,
-          rol: pgUser.rol,
-        });
-        usuario = buscarUsuarioPorIdentificadorSQLite(idLimpio);
+        usuario = hidratarUsuarioNeonASQLite(pgRes.rows[0]);
       }
     } catch (err) {
       console.warn(`[UsuarioRepo] Fallback a SQLite en buscarPorIdentificador(${idLimpio}): ${err.message}`);
@@ -144,12 +163,33 @@ async function buscarPorId(id) {
 }
 
 /**
- * Busca un usuario por token de recuperación
+ * Busca un usuario por token de recuperación (SQLite + Neon PostgreSQL para soporte serverless)
  * @param {string} token
  */
 async function buscarPorResetToken(token) {
   if (!token) return null;
-  return buscarUsuarioPorResetTokenSQLite(token);
+  const cleanToken = String(token).trim();
+  let usuario = buscarUsuarioPorResetTokenSQLite(cleanToken);
+
+  if (!usuario && pool.isNeonConfigured()) {
+    try {
+      const pgRes = await pool.query(
+        `SELECT id, sqlite_id, nombre, apellidos, username, email AS correo, password_hash AS contrasena,
+                rol, estado_cuenta, intentos_fallidos, bloqueado_hasta, reset_token, reset_token_expira, activo, created_at AS creado_en
+         FROM usuarios
+         WHERE reset_token = $1 AND deleted_at IS NULL
+         LIMIT 1`,
+        [cleanToken]
+      );
+      if (pgRes.rowCount > 0) {
+        usuario = hidratarUsuarioNeonASQLite(pgRes.rows[0]);
+      }
+    } catch (err) {
+      console.warn(`[UsuarioRepo] Fallback a SQLite en buscarPorResetToken: ${err.message}`);
+    }
+  }
+
+  return usuario;
 }
 
 /**
@@ -243,16 +283,18 @@ async function crearUsuario({ nombre, apellidos = '', username = '', email, hash
 }
 
 /**
- * Guarda token de reseteo para usuario
+ * Guarda token de reseteo para usuario en SQLite y Neon PostgreSQL
  */
-async function guardarResetToken(id, token, expiraIso) {
+async function guardarResetToken(id, token, expiraIso, usuarioEmail = null) {
   guardarResetTokenSQLite(id, token, expiraIso);
   if (pool.isNeonConfigured()) {
     try {
       await pool.query(
         `UPDATE usuarios SET reset_token = $1, reset_token_expira = $2, updated_at = CURRENT_TIMESTAMP
-         WHERE id::text = $3 OR sqlite_id::text = $3`,
-        [token, expiraIso, String(id)]
+         WHERE id::text = $3
+            OR sqlite_id::text = $3
+            OR ($4::text IS NOT NULL AND LOWER(email) = LOWER($4))`,
+        [token, expiraIso, String(id), usuarioEmail ? String(usuarioEmail).trim().toLowerCase() : null]
       );
     } catch (err) {
       console.warn(`[UsuarioRepo] Fallback a SQLite en guardarResetToken: ${err.message}`);
@@ -261,9 +303,9 @@ async function guardarResetToken(id, token, expiraIso) {
 }
 
 /**
- * Actualiza la contraseña y anula token de reseteo
+ * Actualiza la contraseña y anula token de reseteo en SQLite y Neon PostgreSQL
  */
-async function actualizarPassword(id, hashedPassword) {
+async function actualizarPassword(id, hashedPassword, usuarioEmail = null) {
   actualizarPasswordPorTokenSQLite(id, hashedPassword);
   if (pool.isNeonConfigured()) {
     try {
@@ -272,8 +314,10 @@ async function actualizarPassword(id, hashedPassword) {
          SET password_hash = $1, reset_token = NULL, reset_token_expira = NULL,
              intentos_fallidos = 0, bloqueado_hasta = NULL, estado_cuenta = 'activo',
              updated_at = CURRENT_TIMESTAMP
-         WHERE id::text = $2 OR sqlite_id::text = $2`,
-        [hashedPassword, String(id)]
+         WHERE id::text = $2
+            OR sqlite_id::text = $2
+            OR ($3::text IS NOT NULL AND LOWER(email) = LOWER($3))`,
+        [hashedPassword, String(id), usuarioEmail ? String(usuarioEmail).trim().toLowerCase() : null]
       );
     } catch (err) {
       console.warn(`[UsuarioRepo] Fallback a SQLite en actualizarPassword: ${err.message}`);
@@ -282,9 +326,9 @@ async function actualizarPassword(id, hashedPassword) {
 }
 
 /**
- * Registra un intento fallido (incrementa intentos y bloquea temporalmente si >= 5)
+ * Registra un intento fallido (incrementa intentos y bloquea temporalmente si >= 5 en SQLite y Neon)
  */
-function registrarIntentoFallido(id, usuarioEmail = null) {
+async function registrarIntentoFallido(id, usuarioEmail = null) {
   const res = registrarIntentoFallidoSQLite(id);
   registrarAuditoriaSQLite({
     usuarioId: id,
@@ -297,13 +341,35 @@ function registrarIntentoFallido(id, usuarioEmail = null) {
       bloqueado_hasta: res?.bloqueado_hasta || null,
     },
   });
+
+  if (pool.isNeonConfigured()) {
+    try {
+      await pool.query(
+        `UPDATE usuarios
+         SET intentos_fallidos = $1,
+             bloqueado_hasta = $2,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE sqlite_id::text = $3
+            OR ($4::text IS NOT NULL AND LOWER(email) = LOWER($4))`,
+        [
+          Number(res?.intentos_fallidos || 1),
+          res?.bloqueado_hasta || null,
+          String(id),
+          usuarioEmail ? String(usuarioEmail).trim().toLowerCase() : null,
+        ]
+      );
+    } catch (err) {
+      console.warn(`[UsuarioRepo] Aviso al sincronizar intento fallido en Neon: ${err.message}`);
+    }
+  }
+
   return res;
 }
 
 /**
  * Resetea intentos fallidos y registra el último acceso tras autenticación correcta
  */
-function resetearIntentosFallidos(id, usuarioEmail = null) {
+async function resetearIntentosFallidos(id, usuarioEmail = null) {
   resetearIntentosFallidosSQLite(id);
   registrarAuditoriaSQLite({
     usuarioId: id,
@@ -315,14 +381,16 @@ function resetearIntentosFallidos(id, usuarioEmail = null) {
   });
 
   if (pool.isNeonConfigured()) {
-    pool.query(
-      `UPDATE usuarios
-       SET intentos_fallidos = 0, bloqueado_hasta = NULL, ultimo_acceso = CURRENT_TIMESTAMP
-       WHERE sqlite_id::text = $1 OR LOWER(email) = LOWER($2)`,
-      [String(id), String(usuarioEmail || '')]
-    ).catch((err) => {
+    try {
+      await pool.query(
+        `UPDATE usuarios
+         SET intentos_fallidos = 0, bloqueado_hasta = NULL, ultimo_acceso = CURRENT_TIMESTAMP
+         WHERE sqlite_id::text = $1 OR LOWER(email) = LOWER($2)`,
+        [String(id), String(usuarioEmail || '')]
+      );
+    } catch (err) {
       console.warn(`[UsuarioRepo] Aviso al actualizar ultimo_acceso en Neon: ${err.message}`);
-    });
+    }
   }
 }
 

@@ -1,0 +1,27 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "installCommand": "npm install --prefix backend && npm install --prefix mobile",
+  "buildCommand": "npm run build:web",
+  "outputDirectory": "mobile/dist",
+  "functions": {
+    "api/index.js": {
+      "maxDuration": 30,
+      "includeFiles": "{backend/node_modules/pdfkit/js/data/**,backend/node_modules/swagger-ui-dist/**}",
+      "excludeFiles": "{backend/src/public/**,mobile/**,*.apk}"
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": "/api/index.js"
+    },
+    {
+      "source": "/health",
+      "destination": "/api/index.js"
+    },
+    {
+      "source": "/((?!api/|health|assets/|.*\\..*).*)",
+      "destination": "/index.html"
+    }
+  ]
+}

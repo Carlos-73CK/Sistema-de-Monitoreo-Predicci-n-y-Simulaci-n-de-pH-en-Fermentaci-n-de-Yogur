@@ -66,13 +66,20 @@ async function runTests() {
       }
     }
 
-    // --- TEST 1: GET /api/health ---
-    await testCase('GET /api/health responde 200 y status "ok"', async () => {
-      const res = await fetch(`${baseUrl}/api/health`);
+    // --- TEST 1: GET /api/health (incluyendo cabeceras proxy tipo Vercel X-Forwarded-For) ---
+    await testCase('GET /api/health responde 200, status "ok" y soporta trust proxy X-Forwarded-For', async () => {
+      const res = await fetch(`${baseUrl}/api/health`, {
+        headers: {
+          'X-Forwarded-For': '203.0.113.10',
+          'X-Forwarded-Proto': 'https',
+        },
+      });
       assert.strictEqual(res.status, 200, `Se esperaba HTTP 200 pero se recibió ${res.status}`);
       const body = await res.json();
       assert.strictEqual(body.status, 'ok', `Se esperaba status 'ok' en body`);
       assert.ok(body.service, 'El cuerpo debe incluir el nombre del servicio');
+      assert.ok(body.environment, 'El cuerpo debe incluir environment');
+      assert.ok(body.platform, 'El cuerpo debe incluir platform');
     });
 
     // --- TEST 2: POST /api/v1/auth/login ---
@@ -403,9 +410,35 @@ async function runTests() {
       assert.ok(contentDisposition.includes(`informe_cinetico_${loteParaExportar}.pdf`), 'El header Content-Disposition debe indicar el PDF');
       const arrayBuf = await res.arrayBuffer();
       assert.ok(arrayBuf.byteLength > 1000, `El PDF debe tener un tamaño válido (>1000 bytes, obtenido: ${arrayBuf.byteLength})`);
-      // Verificar firma mágica de PDF (%PDF-)
-      const pdfHeader = Buffer.from(arrayBuf.slice(0, 5)).toString();
+      // Verificar firma mágica de PDF (%PDF-) y validar página única sin páginas en blanco ni las 3 columnas eliminadas
+      const pdfBuf = Buffer.from(arrayBuf);
+      const pdfHeader = pdfBuf.slice(0, 5).toString();
       assert.strictEqual(pdfHeader, '%PDF-', 'El archivo debe comenzar con el encabezado estándar %PDF-');
+
+      const rawPdfStr = pdfBuf.toString('latin1');
+      const pageMatches = rawPdfStr.match(/\/Type\s*\/Page\b(?!s)/g) || [];
+      assert.strictEqual(pageMatches.length, 1, `Para 2 lecturas el PDF debe tener exactamente 1 página (se detectaron ${pageMatches.length})`);
+
+      const zlib = require('zlib');
+      let rawOps = '';
+      const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+      let match;
+      while ((match = streamRegex.exec(rawPdfStr)) !== null) {
+        try {
+          const streamBuf = Buffer.from(match[1], 'latin1');
+          rawOps += zlib.inflateSync(streamBuf).toString('latin1') + '\n';
+        } catch (_) {}
+      }
+      const extractedText = rawOps.replace(/\[([^\]]+)\]\s*TJ/g, (_, inner) => {
+        let out = '';
+        for (const h of inner.matchAll(/<([0-9a-fA-F]+)>/g)) {
+          out += Buffer.from(h[1], 'hex').toString('latin1');
+        }
+        return out;
+      });
+      assert.ok(extractedText.includes('Minuto') && extractedText.includes('pH Medido') && extractedText.includes('Temp'), 'La tabla del PDF debe conservar Minuto, pH Medido y Temp (°C)');
+      assert.ok(extractedText.includes('1 de 1') && extractedText.includes('Sistema PrediYogur'), 'El pie de página debe quedar en la página 1');
+      assert.ok(!extractedText.includes('Brix / Refr') && !extractedText.includes('Fase Cin') && !extractedText.includes('vs Ini'), 'Las últimas 3 columnas deben haberse eliminado de la tabla PDF');
     });
 
 
@@ -597,19 +630,140 @@ async function runTests() {
       }
     });
 
-    // --- TEST 15: Historial de Predicciones y Bitácora de Auditoría (sin exponer secretos) ---
+    // --- TEST 15: Historial de Predicciones y Bitácora de Auditoría (autenticada y sin exponer secretos) ---
     await testCase('GET /api/ai/simulations y GET /api/ai/audit registran historial sin exponer contraseñas ni tokens', async () => {
       const simRes = await fetch(`${baseUrl}/api/ai/simulations`);
       assert.strictEqual(simRes.status, 200);
       const simBody = await simRes.json();
       assert.ok(Array.isArray(simBody.data.historial) && simBody.data.historial.length > 0);
 
-      const auditRes = await fetch(`${baseUrl}/api/ai/audit`);
+      // Verificar que endpoints sensibles exijan autenticación (401 sin token)
+      const auditUnauth = await fetch(`${baseUrl}/api/ai/audit`);
+      assert.strictEqual(auditUnauth.status, 401, 'GET /api/ai/audit debe exigir autenticación');
+      const usuariosUnauth = await fetch(`${baseUrl}/api/v1/auth/usuarios`);
+      assert.strictEqual(usuariosUnauth.status, 401, 'GET /api/v1/auth/usuarios debe exigir autenticación');
+
+      const auditRes = await fetch(`${baseUrl}/api/ai/audit`, {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
       assert.strictEqual(auditRes.status, 200);
       const auditBody = await auditRes.json();
       assert.ok(Array.isArray(auditBody.data.logs) && auditBody.data.logs.length > 0);
       const rawJson = JSON.stringify(auditBody.data.logs);
       assert.ok(!rawJson.includes('password_hash') && !rawJson.includes('carlos2026'), 'La auditoría jamás debe incluir contraseñas');
+    });
+
+    // --- TEST 15.1: Privacidad entre cuentas (403 Forbidden al editar lotes ajenos) y azúcar/sustrato libre ---
+    await testCase('Privacidad entre cuentas: ver/exportar lote ajeno es 200 y modificar/eliminar responde 403', async () => {
+      const stamp = Date.now();
+      const emailA = `privacidad.a.${stamp}@uleam.edu.ec`;
+      const emailB = `privacidad.b.${stamp}@uleam.edu.ec`;
+      const regA = await fetch(`${baseUrl}/api/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          nombres: 'Investigador Uno',
+          apellidos: 'Prueba',
+          username: `inva_${stamp}`,
+          email: emailA,
+          password: 'YogurLabSegura2026#',
+          confirmPassword: 'YogurLabSegura2026#',
+          rol: 'investigador',
+          aceptaTerminos: true,
+        }),
+      });
+      assert.strictEqual(regA.status, 201, `Registro usuario A falló: ${regA.status}`);
+      const tokenA = (await regA.json()).data.token;
+
+      const regB = await fetch(`${baseUrl}/api/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          nombres: 'Investigador Dos',
+          apellidos: 'Prueba',
+          username: `invb_${stamp}`,
+          email: emailB,
+          password: 'YogurLabSegura2026#',
+          confirmPassword: 'YogurLabSegura2026#',
+          rol: 'investigador',
+          aceptaTerminos: true,
+        }),
+      });
+      assert.strictEqual(regB.status, 201, `Registro usuario B falló: ${regB.status}`);
+      const tokenB = (await regB.json()).data.token;
+
+      const lotePriv = `LOTE-PRIV-${stamp}`;
+      const createRes = await fetch(`${baseUrl}/api/ai/trials`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${tokenA}`,
+        },
+        body: JSON.stringify({
+          lote_id: lotePriv,
+          tipo_sustrato: 'Quinua',
+          tipo_azucar: 'Miel de Abeja',
+          cantidad_azucar_g: 2.1,
+          temperatura_c: 42.0,
+          masa_inoculo_g: 18.75,
+          volumen_ml: 250,
+        }),
+      });
+      assert.strictEqual(createRes.status, 201, 'Usuario A debe poder crear lote con azúcar/sustrato libre (2.1g)');
+      const createBody = await createRes.json();
+      assert.strictEqual(createBody.data.trial.tipo_sustrato, 'Quinua');
+      assert.strictEqual(createBody.data.trial.tipo_azucar, 'Miel de Abeja');
+
+      // Usuario B puede ver/listar/obtener el lote de A
+      const getByB = await fetch(`${baseUrl}/api/ai/trials/${lotePriv}`, {
+        headers: { Authorization: `Bearer ${tokenB}` },
+      });
+      assert.strictEqual(getByB.status, 200, 'Usuario B debe poder visualizar lote de Usuario A');
+
+      // Usuario B NO puede agregar lecturas, actualizar, archivar ni eliminar el lote de A
+      const addReadB = await fetch(`${baseUrl}/api/ai/trials/${lotePriv}/readings`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${tokenB}`,
+        },
+        body: JSON.stringify({ tiempo_minutos: 45, ph: 5.9, temperatura: 42.0 }),
+      });
+      assert.strictEqual(addReadB.status, 403, `Se esperaba 403 al editar lote ajeno, recibido ${addReadB.status}`);
+
+      const delB = await fetch(`${baseUrl}/api/ai/trials/${lotePriv}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${tokenB}` },
+      });
+      assert.strictEqual(delB.status, 403, `Se esperaba 403 al eliminar lote ajeno, recibido ${delB.status}`);
+
+      // Referencia científica ULEAM protegida en solo lectura para Usuario B
+      const refEditB = await fetch(`${baseUrl}/api/ai/trials/LOTE-CHV-42-7.5/readings`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${tokenB}`,
+        },
+        body: JSON.stringify({ tiempo_minutos: 90, ph: 5.5, temperatura: 42.0 }),
+      });
+      assert.strictEqual(refEditB.status, 403, `Se esperaba 403 en lote de referencia ULEAM, recibido ${refEditB.status}`);
+
+      // Usuario A SÍ puede editar y eliminar su propio lote
+      const addReadA = await fetch(`${baseUrl}/api/ai/trials/${lotePriv}/readings`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${tokenA}`,
+        },
+        body: JSON.stringify({ tiempo_minutos: 45, ph: 5.9, temperatura: 42.0 }),
+      });
+      assert.strictEqual(addReadA.status, 200, 'Usuario A sí debe poder agregar lectura a su propio lote');
+
+      const delA = await fetch(`${baseUrl}/api/ai/trials/${lotePriv}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${tokenA}` },
+      });
+      assert.strictEqual(delA.status, 200, 'Usuario A sí debe poder eliminar su propio lote');
     });
 
     // --- TEST 16: Verificación de Entregables SQL de Neon PostgreSQL ---
@@ -636,13 +790,13 @@ async function runTests() {
     // Limpiar registros efímeros creados durante la suite de pruebas y cerrar pool PostgreSQL
     try {
       const { db } = require('../src/ai/sqliteStore');
-      db.prepare(`DELETE FROM usuarios WHERE correo LIKE 'bruteforce.%' OR correo LIKE 'investigador.1794%'`).run();
-      db.prepare(`DELETE FROM ensayos_laboratorio WHERE lote_id LIKE 'LOTE-TEST-SUITE-%' OR lote_id LIKE 'LOTE-CICLO-%'`).run();
-      db.prepare(`DELETE FROM predicciones_historial WHERE lote_id LIKE 'LOTE-TEST-SUITE-%' OR lote_id LIKE 'LOTE-CICLO-%'`).run();
+      db.prepare(`DELETE FROM usuarios WHERE correo LIKE 'bruteforce.%' OR correo LIKE 'investigador.1794%' OR correo LIKE 'privacidad.%'`).run();
+      db.prepare(`DELETE FROM ensayos_laboratorio WHERE lote_id LIKE 'LOTE-TEST-SUITE-%' OR lote_id LIKE 'LOTE-CICLO-%' OR lote_id LIKE 'LOTE-PRIV-%'`).run();
+      db.prepare(`DELETE FROM predicciones_historial WHERE lote_id LIKE 'LOTE-TEST-SUITE-%' OR lote_id LIKE 'LOTE-CICLO-%' OR lote_id LIKE 'LOTE-PRIV-%'`).run();
       if (pool && pool.isNeonConfigured && pool.isNeonConfigured()) {
-        await pool.query(`DELETE FROM ensayos WHERE codigo LIKE 'LOTE-TEST-SUITE-%' OR codigo LIKE 'LOTE-CICLO-%'`);
-        await pool.query(`DELETE FROM predicciones WHERE lote_codigo LIKE 'LOTE-TEST-SUITE-%' OR lote_codigo LIKE 'LOTE-CICLO-%'`);
-        await pool.query(`DELETE FROM usuarios WHERE email LIKE 'bruteforce.%' OR email LIKE 'investigador.1794%'`);
+        await pool.query(`DELETE FROM ensayos WHERE codigo LIKE 'LOTE-TEST-SUITE-%' OR codigo LIKE 'LOTE-CICLO-%' OR codigo LIKE 'LOTE-PRIV-%'`);
+        await pool.query(`DELETE FROM predicciones WHERE lote_codigo LIKE 'LOTE-TEST-SUITE-%' OR lote_codigo LIKE 'LOTE-CICLO-%' OR lote_codigo LIKE 'LOTE-PRIV-%'`);
+        await pool.query(`DELETE FROM usuarios WHERE email LIKE 'bruteforce.%' OR email LIKE 'investigador.1794%' OR email LIKE 'privacidad.%'`);
       }
       if (pool && typeof pool.end === 'function') {
         await pool.end();

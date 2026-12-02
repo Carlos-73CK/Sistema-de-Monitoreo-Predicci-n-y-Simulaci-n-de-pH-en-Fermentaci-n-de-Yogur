@@ -11,7 +11,7 @@
     "db:test-neon": "node src/scripts/testNeonConnection.js"
   },
   "engines": {
-    "node": ">=22.5.0"
+    "node": ">=22.13.0"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

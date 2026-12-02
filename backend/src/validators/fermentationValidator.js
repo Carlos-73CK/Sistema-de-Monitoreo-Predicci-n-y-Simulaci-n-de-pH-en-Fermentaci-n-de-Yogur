@@ -11,14 +11,14 @@
 
 // Límites fisicoquímicos calibrados con datos de laboratorio ULEAM
 const LIMITES = {
-  PH: { MIN: 3.8, MAX: 7.2, DEFAULT_CORTE: 4.50 },
+  PH: { MIN: 3.8, MAX: 7.8, DEFAULT_CORTE: 4.50 },
   TEMPERATURA_C: { MIN: 20.0, MAX: 52.0, OPTIMA_MIN: 41.0, OPTIMA_MAX: 43.0 },
   INOCULO_PCT: { MIN: 0.5, MAX: 15.0, REFERENCIA_BAJA: 2.5, REFERENCIA_ALTA: 7.5 },
   VOLUMEN_ML: { MIN: 50.0, MAX: 5000.0, ESTANDAR: 250.0 },
   MASA_INOCULO_G: { MIN: 0.5, MAX: 500.0, ESTANDAR: 18.75 },
   TIEMPO_MINUTOS: { MIN: 0, MAX: 720 }, // Hasta 12 horas máximo de monitoreo
   VISCOSIDAD_MPAS: { MIN: 50.0, MAX: 5500.0 },
-  INDICE_REFRACCION_BRIX: { MIN: 3.0, MAX: 18.0 },
+  INDICE_REFRACCION_BRIX: { MIN: 3.0, MAX: 22.0 },
 };
 
 /**
@@ -148,8 +148,9 @@ function validarParametrosSimulacion(params = {}) {
     masa = Number(((7.5 / 100) * vol).toFixed(2));
   }
 
-  // 4. Tipo de sustrato (Vaca, Almendra, Avena, Chocho, Coco)
+  // 4. Tipo de sustrato (Vaca, Almendra, Avena, Chocho, Coco, Soya o personalizado)
   const sustrato = String(sustratoRaw).trim().toLowerCase();
+  const sustratoCustom = params.sustrato_personalizado ? String(params.sustrato_personalizado).trim() : '';
   let sustratoFinal = 'vaca';
   if (sustrato.includes('almendra')) {
     sustratoFinal = 'almendra';
@@ -159,12 +160,19 @@ function validarParametrosSimulacion(params = {}) {
     sustratoFinal = 'chocho';
   } else if (sustrato.includes('coco')) {
     sustratoFinal = 'coco';
-  } else {
+  } else if (sustrato.includes('soya') || sustrato.includes('soja')) {
+    sustratoFinal = 'soya';
+  } else if (sustrato === 'vaca' || !sustrato) {
     sustratoFinal = 'vaca';
+  } else if (sustrato === 'otra' || sustrato === 'otro') {
+    sustratoFinal = sustratoCustom || 'otra';
+  } else {
+    sustratoFinal = sustratoCustom || String(sustratoRaw).trim();
   }
 
-  // 5. Tipo de azúcar y mezclas (Química de carbohidratos - Audio 2 Dr. Santacruz)
+  // 5. Tipo de azúcar, mezclas y gramos manuales (Química de carbohidratos - Dr. Santacruz)
   let tipoAzucarFinal = 'lactosa';
+  const azucarCustom = params.azucar_personalizado ? String(params.azucar_personalizado).trim() : '';
   const azucarNormalizado = azucarRaw ? String(azucarRaw).trim().toLowerCase() : null;
   let ratioGlucosaFinal = 0.5;
 
@@ -178,12 +186,29 @@ function validarParametrosSimulacion(params = {}) {
     tipoAzucarFinal = 'glucosa';
   } else if (azucarNormalizado === 'sacarosa') {
     tipoAzucarFinal = 'sacarosa';
+  } else if (azucarNormalizado === 'lactosa') {
+    tipoAzucarFinal = 'lactosa';
+  } else if (azucarNormalizado === 'otro') {
+    tipoAzucarFinal = azucarCustom || 'sacarosa';
+  } else if (azucarNormalizado) {
+    tipoAzucarFinal = azucarCustom || String(azucarRaw).trim();
   } else {
     if (sustratoFinal !== 'vaca') {
       advertencias.push(`Nota Bioquímica (Dr. Santacruz): La matriz vegetal de ${sustratoFinal} no contiene lactosa naturalmente. Se ajusta la fuente de carbohidratos a sacarosa.`);
       tipoAzucarFinal = 'sacarosa';
     } else {
       tipoAzucarFinal = 'lactosa'; // Lactosa nativa por defecto en vaca
+    }
+  }
+
+  const rawCantidadAzucar = params.cantidad_azucar_g !== undefined ? params.cantidad_azucar_g : params.cantidadAzucarG;
+  let cantidadAzucarG = null;
+  if (rawCantidadAzucar !== undefined && rawCantidadAzucar !== null && rawCantidadAzucar !== '') {
+    const cantNum = Number(rawCantidadAzucar);
+    if (Number.isNaN(cantNum) || cantNum < 0 || cantNum > 500) {
+      errores.push(`La cantidad de azúcar (${rawCantidadAzucar} g) debe estar entre 0 g y 500 g.`);
+    } else {
+      cantidadAzucarG = Number(cantNum.toFixed(2));
     }
   }
 
@@ -205,6 +230,8 @@ function validarParametrosSimulacion(params = {}) {
       tipo_sustrato: sustratoFinal,
       tipoAzucar: tipoAzucarFinal,
       tipo_azucar: tipoAzucarFinal,
+      cantidadAzucarG,
+      cantidad_azucar_g: cantidadAzucarG,
       ratioGlucosa: ratioGlucosaFinal,
     } : null,
   };

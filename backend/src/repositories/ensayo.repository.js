@@ -25,6 +25,23 @@ const {
   registrarSincronizacionSQLite,
 } = require('../ai/sqliteStore');
 
+const SUSTRATOS_NEON_VALIDOS = new Set([
+  'vaca', 'avena', 'almendra', 'chocho', 'coco', 'soya', 'otra', 'vegetal_chocho', 'vegetal_coco',
+]);
+const AZUCARES_NEON_VALIDOS = new Set([
+  'lactosa', 'sacarosa', 'glucosa', 'mezcla_sacarosa_glucosa',
+]);
+
+function mapSustratoNeon(sustrato = 'vaca') {
+  const s = String(sustrato || 'vaca').trim().toLowerCase();
+  return SUSTRATOS_NEON_VALIDOS.has(s) ? s : 'otra';
+}
+
+function mapAzucarNeon(azucar = 'sacarosa') {
+  const a = String(azucar || 'sacarosa').trim().toLowerCase();
+  return AZUCARES_NEON_VALIDOS.has(a) ? a : 'sacarosa';
+}
+
 /**
  * Normaliza un ensayo al contrato unificado de la REST API
  */
@@ -68,25 +85,43 @@ function adaptarEnsayo(trial) {
     estado: trial.estado || 'EN_CURSO',
     lecturas: Array.isArray(trial.lecturas) ? trial.lecturas : [],
     diagnostico: trial.diagnostico || '',
-    usuario_email: trial.usuario_email || 'carlos.delgado@uleam.edu.ec',
-    usuario_id: trial.usuario_id || 1,
+    usuario_email: trial.usuario_email || null,
+    usuario_id: trial.usuario_id ?? null,
     created_at: trial.created_at || trial.creado_en,
     creado_en: trial.creado_en || trial.created_at,
     actualizado_en: trial.actualizado_en || trial.updated_at || trial.created_at,
   };
 }
 
+async function asegurarEnSQLite(idOCodigo) {
+  if (!idOCodigo) return null;
+  const local = obtenerEnsayoLaboratorio(String(idOCodigo).trim());
+  if (local) return local;
+  const remoto = await buscarPorIdOCodigo(idOCodigo);
+  if (remoto) {
+    return guardarEnsayoLaboratorio({
+      ...remoto,
+      lote_id: remoto.lote_id || remoto.codigo,
+    });
+  }
+  return null;
+}
+
 /**
  * Lista todos los ensayos experimentales desde Neon PostgreSQL (si está activo) o SQLite
+ * Incluye sus lecturas asociadas para sincronización completa Web <-> Móvil.
  * @param {string|null} filtroEmail
  */
 async function listar(filtroEmail = null) {
+  const emailNorm = filtroEmail ? String(filtroEmail).trim().toLowerCase() : null;
+  const localTrials = listarEnsayosLaboratorio(100, emailNorm).map(adaptarEnsayo);
+
   if (pool.isNeonConfigured()) {
     try {
       const params = [];
       let whereClause = 'WHERE e.deleted_at IS NULL';
-      if (filtroEmail) {
-        params.push(String(filtroEmail).trim().toLowerCase());
+      if (emailNorm) {
+        params.push(emailNorm);
         whereClause += ` AND LOWER(e.usuario_email) = $1`;
       }
 
@@ -100,20 +135,64 @@ async function listar(filtroEmail = null) {
                 e.es_referencia_cientifica, e.diagnostico, e.created_at, e.updated_at
          FROM ensayos e
          ${whereClause}
-         ORDER BY e.created_at DESC`,
+         ORDER BY e.updated_at DESC NULLS LAST, e.created_at DESC`,
         params
       );
 
-      if (pgRes && pgRes.rowCount > 0) {
-        return pgRes.rows.map(adaptarEnsayo);
+      const lecturasMap = new Map();
+      const ids = pgRes.rows.map((r) => r.id).filter(Boolean);
+      if (ids.length > 0) {
+        const lecRes = await pool.query(
+          `SELECT id, ensayo_id, tiempo_minutos, ph, temperatura, indice_refraccion_brix, registrado_en, created_at
+           FROM lecturas_ensayo
+           WHERE ensayo_id = ANY($1)
+           ORDER BY tiempo_minutos ASC`,
+          [ids]
+        );
+        for (const l of lecRes.rows) {
+          const arr = lecturasMap.get(String(l.ensayo_id)) || [];
+          arr.push({
+            id: l.id,
+            ensayo_id: l.ensayo_id,
+            minutos: Number(l.tiempo_minutos),
+            tiempo_minutos: Number(l.tiempo_minutos),
+            ph: Number(l.ph),
+            temperatura: Number(l.temperatura),
+            indice_refraccion: l.indice_refraccion_brix !== null ? Number(l.indice_refraccion_brix) : null,
+            created_at: l.created_at || l.registrado_en,
+          });
+          lecturasMap.set(String(l.ensayo_id), arr);
+        }
       }
+
+      const delRes = await pool.query(`SELECT codigo FROM ensayos WHERE deleted_at IS NOT NULL`);
+      const deletedSet = new Set(delRes.rows.map((r) => String(r.codigo || '').trim()));
+
+      const neonAdaptados = pgRes.rows.map((row) =>
+        adaptarEnsayo({
+          ...row,
+          lecturas: lecturasMap.get(String(row.id)) || [],
+        })
+      );
+
+      const codigosNeon = new Set(neonAdaptados.map((t) => String(t.lote_id || t.codigo)));
+      const combinados = [...neonAdaptados];
+
+      for (const loc of localTrials) {
+        const code = String(loc.lote_id || loc.codigo);
+        if (!codigosNeon.has(code) && !deletedSet.has(code)) {
+          combinados.push(loc);
+        }
+      }
+
+      combinados.sort((a, b) => new Date(b.actualizado_en || b.created_at || 0) - new Date(a.actualizado_en || a.created_at || 0));
+      return combinados;
     } catch (err) {
       console.warn(`[EnsayoRepo] Fallback a SQLite en listar(): ${err.message}`);
     }
   }
 
-  const trials = listarEnsayosLaboratorio(100, filtroEmail);
-  return trials.map(adaptarEnsayo);
+  return localTrials;
 }
 
 /**
@@ -175,18 +254,43 @@ async function guardar(ensayoData) {
   if (pool.isNeonConfigured()) {
     try {
       const pgRow = await pool.withTransaction(async (client) => {
+        let userNeonId = null;
+        if (trialLocal.usuario_email) {
+          const uRes = await client.query(
+            `SELECT id FROM usuarios WHERE LOWER(email) = LOWER($1) AND deleted_at IS NULL LIMIT 1`,
+            [trialLocal.usuario_email]
+          );
+          userNeonId = uRes.rows[0]?.id || null;
+        }
+
+        const sustratoNeon = mapSustratoNeon(trialLocal.tipo_sustrato);
+        const azucarNeon = mapAzucarNeon(trialLocal.tipo_azucar);
+        const notaExtra = [];
+        if (sustratoNeon === 'otra' && String(trialLocal.tipo_sustrato || '').toLowerCase() !== 'otra') {
+          notaExtra.push(`Sustrato: ${trialLocal.tipo_sustrato}`);
+        }
+        if (azucarNeon !== String(trialLocal.tipo_azucar || '').toLowerCase()) {
+          notaExtra.push(`Azúcar: ${trialLocal.tipo_azucar}`);
+        }
+        const diagnosticoFinal = [trialLocal.diagnostico || '', notaExtra.join(' | ')]
+          .filter(Boolean)
+          .join(' — ');
+
         const resEnsayo = await client.query(
           `INSERT INTO ensayos (
-             sqlite_id, codigo, nombre_lote, investigador, usuario_email,
+             sqlite_id, codigo, nombre_lote, investigador, usuario_id, usuario_email,
              tipo_sustrato, tipo_azucar, masa_solucion_g, volumen_ml,
              porcentaje_inoculo, masa_inoculo_g, temperatura_incubacion,
              tiempo_corte_inicial_horas, tiempo_corte_inicial_minutos,
              tiempo_corte_estimado_horas, tiempo_corte_estimado_minutos,
-             diferencia_minutos, estado, diagnostico, origen_sincronizacion
+             diferencia_minutos, viscosidad_final_mpas, estado,
+             es_referencia_cientifica, diagnostico, origen_sincronizacion
            )
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, 'sqlite_local')
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, 'sqlite_local')
            ON CONFLICT (codigo) DO UPDATE SET
              investigador = EXCLUDED.investigador,
+             usuario_id = COALESCE(EXCLUDED.usuario_id, ensayos.usuario_id),
+             usuario_email = COALESCE(EXCLUDED.usuario_email, ensayos.usuario_email),
              tipo_sustrato = EXCLUDED.tipo_sustrato,
              tipo_azucar = EXCLUDED.tipo_azucar,
              masa_solucion_g = EXCLUDED.masa_solucion_g,
@@ -197,18 +301,21 @@ async function guardar(ensayoData) {
              tiempo_corte_estimado_horas = EXCLUDED.tiempo_corte_estimado_horas,
              tiempo_corte_estimado_minutos = EXCLUDED.tiempo_corte_estimado_minutos,
              diferencia_minutos = EXCLUDED.diferencia_minutos,
+             viscosidad_final_mpas = COALESCE(EXCLUDED.viscosidad_final_mpas, ensayos.viscosidad_final_mpas),
              estado = EXCLUDED.estado,
              diagnostico = EXCLUDED.diagnostico,
+             deleted_at = NULL,
              updated_at = CURRENT_TIMESTAMP
            RETURNING *`,
           [
-            trialLocal.id,
+            (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.NOW_REGION) ? null : trialLocal.id,
             trialLocal.lote_id,
             trialLocal.lote_id,
             trialLocal.investigador,
+            userNeonId,
             trialLocal.usuario_email,
-            trialLocal.tipo_sustrato,
-            trialLocal.tipo_azucar,
+            sustratoNeon,
+            azucarNeon,
             trialLocal.volumen_ml,
             trialLocal.volumen_ml,
             trialLocal.porcentaje_inoculo,
@@ -219,8 +326,12 @@ async function guardar(ensayoData) {
             trialLocal.tiempo_corte_estimado_horas,
             trialLocal.tiempo_corte_estimado_minutos,
             trialLocal.diferencia_minutos,
+            trialLocal.viscosidad_final !== undefined && trialLocal.viscosidad_final !== null
+              ? Number(trialLocal.viscosidad_final)
+              : null,
             trialLocal.estado,
-            trialLocal.diagnostico,
+            Boolean(trialLocal.es_referencia_cientifica),
+            diagnosticoFinal,
           ]
         );
 
@@ -235,15 +346,17 @@ async function guardar(ensayoData) {
             const brix = lec.indice_refraccion !== undefined && lec.indice_refraccion !== null
               ? Number(lec.indice_refraccion)
               : null;
+            const esExcepcional = ph < 3.8 || ph > 7.2 || (brix !== null && (brix < 3.0 || brix > 18.0));
 
             await client.query(
-              `INSERT INTO lecturas_ensayo (ensayo_id, tiempo_minutos, ph, temperatura, indice_refraccion_brix)
-               VALUES ($1, $2, $3, $4, $5)
+              `INSERT INTO lecturas_ensayo (ensayo_id, tiempo_minutos, ph, temperatura, indice_refraccion_brix, es_excepcional)
+               VALUES ($1, $2, $3, $4, $5, $6)
                ON CONFLICT (ensayo_id, tiempo_minutos) DO UPDATE SET
                  ph = EXCLUDED.ph,
                  temperatura = EXCLUDED.temperatura,
-                 indice_refraccion_brix = EXCLUDED.indice_refraccion_brix`,
-              [neonEnsayo.id, min, ph, temp, brix]
+                 indice_refraccion_brix = EXCLUDED.indice_refraccion_brix,
+                 es_excepcional = EXCLUDED.es_excepcional`,
+              [neonEnsayo.id, min, ph, temp, brix, esExcepcional]
             );
           }
         }
@@ -303,6 +416,7 @@ async function guardar(ensayoData) {
  * Registra una lectura y recalibra la proyección en SQLite y Neon PostgreSQL (con transacción)
  */
 async function registrarLectura(loteId, lectura, recalibracion) {
+  await asegurarEnSQLite(loteId);
   const updated = registrarLecturaEnEnsayo(loteId, lectura, recalibracion);
 
   if (pool.isNeonConfigured()) {
@@ -320,15 +434,17 @@ async function registrarLectura(loteId, lectura, recalibracion) {
           const brix = lectura.indice_refraccion !== undefined && lectura.indice_refraccion !== null
             ? Number(lectura.indice_refraccion)
             : null;
+          const esExcepcional = ph < 3.8 || ph > 7.2 || (brix !== null && (brix < 3.0 || brix > 18.0));
 
           await client.query(
-            `INSERT INTO lecturas_ensayo (ensayo_id, tiempo_minutos, ph, temperatura, indice_refraccion_brix)
-             VALUES ($1, $2, $3, $4, $5)
+            `INSERT INTO lecturas_ensayo (ensayo_id, tiempo_minutos, ph, temperatura, indice_refraccion_brix, es_excepcional)
+             VALUES ($1, $2, $3, $4, $5, $6)
              ON CONFLICT (ensayo_id, tiempo_minutos) DO UPDATE SET
                ph = EXCLUDED.ph,
                temperatura = EXCLUDED.temperatura,
-               indice_refraccion_brix = EXCLUDED.indice_refraccion_brix`,
-            [ensayoUuid, min, ph, temp, brix]
+               indice_refraccion_brix = EXCLUDED.indice_refraccion_brix,
+               es_excepcional = EXCLUDED.es_excepcional`,
+            [ensayoUuid, min, ph, temp, brix, esExcepcional]
           );
 
           await client.query(
@@ -371,6 +487,7 @@ async function registrarLectura(loteId, lectura, recalibracion) {
  * Finaliza un ensayo registrando su viscosidad final Brookfield
  */
 async function finalizar(idOLoteId, viscosidadFinal) {
+  await asegurarEnSQLite(idOLoteId);
   const updated = finalizarEnsayoLaboratorioSQLite(idOLoteId, viscosidadFinal);
 
   if (pool.isNeonConfigured()) {
@@ -384,7 +501,7 @@ async function finalizar(idOLoteId, viscosidadFinal) {
                updated_at = CURRENT_TIMESTAMP
            WHERE (id::text = $1 OR codigo = $1 OR nombre_lote = $1)
            RETURNING id, codigo, usuario_email`,
-          [String(idOLoteId).trim(), Number(viscosidadFinal)]
+          [String(idOLoteId).trim(), viscosidadFinal !== null && viscosidadFinal !== undefined ? Number(viscosidadFinal) : null]
         );
         if (res.rowCount > 0) {
           await client.query(
@@ -393,7 +510,7 @@ async function finalizar(idOLoteId, viscosidadFinal) {
             [
               res.rows[0].usuario_email,
               res.rows[0].codigo,
-              JSON.stringify({ estado: 'completado', viscosidad_final_mpas: Number(viscosidadFinal) }),
+              JSON.stringify({ estado: 'completado', viscosidad_final_mpas: viscosidadFinal !== null ? Number(viscosidadFinal) : null }),
             ]
           );
         }
@@ -410,6 +527,7 @@ async function finalizar(idOLoteId, viscosidadFinal) {
  * Archiva un ensayo experimental cambiando su estado a 'archivado'
  */
 async function archivar(idOLoteId) {
+  await asegurarEnSQLite(idOLoteId);
   const updated = archivarEnsayoLaboratorioSQLite(idOLoteId);
 
   if (pool.isNeonConfigured()) {
@@ -440,10 +558,31 @@ async function archivar(idOLoteId) {
 }
 
 /**
- * Elimina una lectura específica
+ * Elimina una lectura específica en SQLite y Neon PostgreSQL
  */
-function eliminarLectura(loteId, min) {
+async function eliminarLectura(loteId, min) {
+  await asegurarEnSQLite(loteId);
   const updated = eliminarLecturaDeEnsayo(loteId, min);
+
+  if (pool.isNeonConfigured()) {
+    try {
+      await pool.withTransaction(async (client) => {
+        const ensRes = await client.query(
+          `SELECT id FROM ensayos WHERE (codigo = $1 OR id::text = $1) AND deleted_at IS NULL LIMIT 1`,
+          [String(loteId).trim()]
+        );
+        if (ensRes.rowCount > 0) {
+          await client.query(
+            `DELETE FROM lecturas_ensayo WHERE ensayo_id = $1 AND tiempo_minutos = $2`,
+            [ensRes.rows[0].id, Number(min)]
+          );
+        }
+      });
+    } catch (err) {
+      console.warn(`[EnsayoRepo] Error al eliminar lectura en Neon (${loteId}:${min}): ${err.message}`);
+    }
+  }
+
   return adaptarEnsayo(updated);
 }
 
@@ -498,6 +637,7 @@ async function listarAuditoria(limite = 100) {
 module.exports = {
   listar,
   buscarPorIdOCodigo,
+  asegurarEnSQLite,
   guardar,
   registrarLectura,
   finalizar,

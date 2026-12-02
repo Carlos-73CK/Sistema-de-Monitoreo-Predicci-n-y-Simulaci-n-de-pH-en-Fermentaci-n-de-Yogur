@@ -1,5 +1,7 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { View, Text, StyleSheet, Pressable, Platform, ScrollView } from 'react-native';
+
+let chartInstanceSeq = 0;
 
 /**
  * Gráfico Cinético Dinámico e Interactivo (Modelo Hill - ULEAM)
@@ -15,7 +17,12 @@ export default function KineticCurveChart({
   defaultSuperponer = true,
   lecturasReales = [],
   tiempoCorteMinutos = 255,
+  tiempoEstimadoMinutos = null,
+  onSelectPoint = null,
 }) {
+  const chartUid = useMemo(() => `kcc-${++chartInstanceSeq}`, []);
+  const curveGradId = `curveGradient-${chartUid}`;
+  const tiempoEstimadoFinal = tiempoEstimadoMinutos || tiempoCorteMinutos || 255;
   const [superponer, setSuperponer] = useState(defaultSuperponer);
   const [hoverIndex, setHoverIndex] = useState(null);
   const [selectedIndex, setSelectedIndex] = useState(null);
@@ -31,15 +38,36 @@ export default function KineticCurveChart({
   const plotW = width - padLeft - padRight;
   const plotH = height - padTop - padBottom;
 
-  // Escalas matemáticas
+  // Escalas matemáticas dinámicas
+  const realPts = Array.isArray(lecturasReales)
+    ? [...lecturasReales]
+        .map((l) => ({
+          minutos: Number(l.tiempo_minutos ?? l.minutos ?? 0),
+          ph: Number(l.ph),
+          brix: l.indice_refraccion ?? l.brix,
+          temperatura: l.temperatura,
+          esReal: true,
+        }))
+        .sort((a, b) => a.minutos - b.minutos)
+    : [];
+
+  const tieneLecturasReales = realPts.length > 0;
+  const ultimaLecturaReal = tieneLecturasReales ? realPts[realPts.length - 1] : null;
+
   const maxMinutos = Math.max(
     360,
     tiempoCorteMinutos ? tiempoCorteMinutos + 60 : 360,
     ...puntos.map((p) => p.minutos || 0),
+    ...realPts.map((l) => l.minutos || 0)
   );
 
+  const maxPhEncontrado = Math.max(
+    7.0,
+    ...puntos.map((p) => p.ph || 0),
+    ...realPts.map((l) => l.ph || 0)
+  );
   const minPh = 4.0;
-  const maxPh = 7.0;
+  const maxPh = Math.min(8.0, Math.max(7.0, Math.ceil(maxPhEncontrado * 10) / 10));
 
   const getX = (min) => padLeft + (Math.max(0, min) / maxMinutos) * plotW;
   const getY = (ph) =>
@@ -82,13 +110,42 @@ export default function KineticCurveChart({
     return d;
   };
 
-  const linePath = buildSmoothPath(sortedPuntos);
+  // 1. Curva de datos reales observados (Línea Continua Sólida)
+  const realLinePath = realPts.length >= 2 ? buildSmoothPath(realPts) : '';
 
-  // Área sombreada bajo la curva
-  const firstX = getX(sortedPuntos[0].minutos);
-  const lastX = getX(sortedPuntos[sortedPuntos.length - 1].minutos);
+  // 2. Curva de proyección IA hacia corte 4.50 (Línea Punteada)
+  let projPts = [];
+  if (tieneLecturasReales) {
+    if (ultimaLecturaReal.ph > 4.50) {
+      const minRest = Math.max(15, tiempoEstimadoFinal - ultimaLecturaReal.minutos);
+      const deltaPh = ultimaLecturaReal.ph - 4.50;
+      projPts = [
+        ultimaLecturaReal,
+        {
+          minutos: Math.round(ultimaLecturaReal.minutos + minRest * 0.5),
+          ph: Number((ultimaLecturaReal.ph - deltaPh * 0.52).toFixed(2)),
+        },
+        {
+          minutos: Math.max(ultimaLecturaReal.minutos + 15, tiempoEstimadoFinal),
+          ph: 4.50,
+        },
+      ];
+    }
+  } else {
+    // Si no hay lecturas reales, la curva proyectada teórica completa
+    projPts = sortedPuntos;
+  }
+  const projLinePath = projPts.length >= 2 ? buildSmoothPath(projPts) : '';
+
+  // 3. Área sombreada bajo la curva combinada
+  const allPtsForArea = tieneLecturasReales
+    ? (projPts.length > 1 ? [...realPts, ...projPts.slice(1)] : realPts)
+    : sortedPuntos;
+  const fullAreaLine = allPtsForArea.length >= 2 ? buildSmoothPath(allPtsForArea) : '';
+  const firstX = getX(allPtsForArea[0] ? allPtsForArea[0].minutos : 0);
+  const lastX = getX(allPtsForArea[allPtsForArea.length - 1] ? allPtsForArea[allPtsForArea.length - 1].minutos : 255);
   const bottomY = padTop + plotH;
-  const areaPath = `${linePath} L ${lastX.toFixed(1)},${bottomY} L ${firstX.toFixed(1)},${bottomY} Z`;
+  const areaPath = fullAreaLine ? `${fullAreaLine} L ${lastX.toFixed(1)},${bottomY} L ${firstX.toFixed(1)},${bottomY} Z` : '';
 
   // Curva Óptima ULEAM de referencia (42 °C / 7.5% Chivería -> Corte exacto 255m a 4.50)
   const puntosOptimos = [
@@ -104,19 +161,32 @@ export default function KineticCurveChart({
   // Coordenada Y de corte constante 4.50
   const yCorte450 = getY(4.50);
 
-  // Ticks de ejes
-  const phTicks = [7.0, 6.5, 6.0, 5.5, 5.0, 4.5, 4.0];
+  // Ticks de ejes dinámicos principales
+  const phTicks = [];
+  for (let p = maxPh; p >= minPh - 0.05; p -= 0.5) {
+    phTicks.push(Number(p.toFixed(1)));
+  }
+
+  // Guías sutiles intermedias a 0.25 para precisión visual de escala
+  const minorPhTicks = [];
+  for (let p = maxPh - 0.25; p >= minPh; p -= 0.5) {
+    minorPhTicks.push(Number(p.toFixed(2)));
+  }
+
   const brixTicks = [
     { ph: 7.0, brix: '10.5' },
     { ph: 6.0, brix: '9.0' },
     { ph: 5.0, brix: '7.5' },
     { ph: 4.5, brix: '5.7' },
   ];
-  const timeHours = [0, 1, 2, 3, 4, 5, 6].filter((h) => h * 60 <= maxMinutos);
+  const timeHours = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12].filter((h) => h * 60 <= maxMinutos);
 
-  // Punto activo para tooltip (por hover o por selección)
+  // Puntos interactivos a inspeccionar (reales o nominales)
+  const displayInteractivePts = tieneLecturasReales
+    ? realPts
+    : sortedPuntos.map((p) => ({ ...p, esReal: false }));
   const activeIdx = hoverIndex !== null ? hoverIndex : selectedIndex;
-  const activePt = activeIdx !== null && sortedPuntos[activeIdx] ? sortedPuntos[activeIdx] : null;
+  const activePt = activeIdx !== null && displayInteractivePts[activeIdx] ? displayInteractivePts[activeIdx] : null;
 
   return (
     <View style={styles.cardContainer}>
@@ -154,24 +224,30 @@ export default function KineticCurveChart({
           onMouseLeave={() => setHoverIndex(null)}
         >
           <defs>
-            {/* Gradiente de relleno cian/azul para la curva */}
-            <linearGradient id="curveGradient" x1="0" y1="0" x2="0" y2="1">
+            {/* Gradiente único por instancia SVG (evita colisiones entre pantallas montadas) */}
+            <linearGradient id={curveGradId} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor="#0284C7" stopOpacity="0.32" />
               <stop offset="60%" stopColor="#38BDF8" stopOpacity="0.12" />
               <stop offset="100%" stopColor="#0284C7" stopOpacity="0.00" />
             </linearGradient>
-
-            {/* Gradiente para tooltip */}
-            <linearGradient id="tooltipBg" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0%" stopColor="#0F172A" />
-              <stop offset="100%" stopColor="#1E293B" />
-            </linearGradient>
-
-            {/* Filtro de sombra para tooltip */}
-            <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
-              <feDropShadow dx="0" dy="4" stdDeviation="4" floodOpacity="0.3" />
-            </filter>
           </defs>
+
+          {/* Guías menores de pH a 0.25 (precisión analítica de laboratorio) */}
+          {minorPhTicks.map((val) => {
+            const y = getY(val);
+            return (
+              <line
+                key={`grid-minor-${val}`}
+                x1={padLeft}
+                y1={y}
+                x2={width - padRight}
+                y2={y}
+                stroke="#F1F5F9"
+                strokeWidth="1"
+                strokeDasharray="2 3"
+              />
+            );
+          })}
 
           {/* Líneas horizontales de cuadrícula (pH) */}
           {phTicks.map((val) => {
@@ -295,16 +371,30 @@ export default function KineticCurveChart({
           ) : null}
 
           {/* Área sombreada bajo la curva proyectada */}
-          <path d={areaPath} fill="url(#curveGradient)" />
+          {areaPath ? <path d={areaPath} fill={`url(#${curveGradId})`} /> : null}
 
-          {/* Curva Cinética Principal Suave con brillo */}
-          <path
-            d={linePath}
-            fill="none"
-            stroke="#0284C7"
-            strokeWidth="3.6"
-            strokeLinecap="round"
-          />
+          {/* 1. Curva de Datos Reales Observados (Sólida Azul) - estricta trazabilidad de laboratorio */}
+          {realLinePath ? (
+            <path
+              d={realLinePath}
+              fill="none"
+              stroke="#0284C7"
+              strokeWidth="3.6"
+              strokeLinecap="round"
+            />
+          ) : null}
+
+          {/* 2. Proyección IA hacia corte 4.50 (Punteada para no inducir a confusión cuando faltan horas) */}
+          {projLinePath ? (
+            <path
+              d={projLinePath}
+              fill="none"
+              stroke="#0284C7"
+              strokeWidth={tieneLecturasReales ? 2.6 : 3.4}
+              strokeDasharray={tieneLecturasReales ? '6 4' : 'none'}
+              strokeLinecap="round"
+            />
+          ) : null}
 
           {/* Línea guía vertical interactiva cuando se hace hover */}
           {activePt ? (
@@ -320,142 +410,241 @@ export default function KineticCurveChart({
             />
           ) : null}
 
-          {/* Puntos interactivos sobre la curva proyectada con Hover & Animación */}
-          {sortedPuntos.map((pt, idx) => {
-            const cx = getX(pt.minutos);
-            const cy = getY(pt.ph);
-            const isCut = pt.ph <= 4.52;
-            const isHovered = hoverIndex === idx || selectedIndex === idx;
+          {/* Renderizado de Puntos: Si hay lecturas reales, se muestran con badge oscuro nítido */}
+          {tieneLecturasReales ? (
+            <>
+              {realPts.map((pt, idx) => {
+                const cx = getX(pt.minutos);
+                const cy = getY(pt.ph);
+                const isSelected = activeIdx === idx;
 
-            return (
-              <g
-                key={`pt-${idx}`}
-                style={{ cursor: 'pointer' }}
-                onMouseEnter={() => setHoverIndex(idx)}
-                onClick={() => setSelectedIndex(idx)}
-              >
-                {/* Halo pulsante animado al pasar el mouse */}
-                {isHovered ? (
-                  <circle
-                    cx={cx}
-                    cy={cy}
-                    r={isCut ? 16 : 13}
-                    fill="none"
-                    stroke={isCut ? '#EF4444' : '#38BDF8'}
-                    strokeWidth="3"
-                    opacity="0.6"
+                return (
+                  <g
+                    key={`real-pt-${idx}`}
+                    style={{ cursor: 'pointer' }}
+                    onMouseEnter={() => setHoverIndex(idx)}
+                    onClick={() => setSelectedIndex(selectedIndex === idx ? null : idx)}
                   >
-                    <animate
-                      attributeName="r"
-                      values={isCut ? '12;18;12' : '10;15;10'}
-                      dur="1.2s"
-                      repeatCount="indefinite"
+                    {/* Halo de foco interactivo */}
+                    {isSelected ? (
+                      <circle cx={cx} cy={cy} r="13" fill="#F59E0B" opacity="0.3" />
+                    ) : null}
+
+                    {/* Círculo medido en matraz */}
+                    <circle
+                      cx={cx}
+                      cy={cy}
+                      r={isSelected ? 7.5 : 6}
+                      fill="#F59E0B"
+                      stroke="#0F172A"
+                      strokeWidth="2.2"
                     />
-                  </circle>
-                ) : null}
 
-                {/* Círculo del punto */}
-                <circle
-                  cx={cx}
-                  cy={cy}
-                  r={isHovered ? 8 : isCut ? 6.5 : 5}
-                  fill={isCut ? '#EF4444' : isHovered ? '#0284C7' : '#0369A1'}
-                  stroke="#FFFFFF"
-                  strokeWidth={isHovered ? 3 : 2}
-                  style={{ transition: 'r 0.2s ease, fill 0.2s ease' }}
-                />
+                    {/* Badge flotante con fondo oscuro (se oculta al abrir el tooltip del mismo punto) */}
+                    {!isSelected ? (
+                      <>
+                        <rect
+                          x={cx - 18}
+                          y={cy - 24}
+                          width="36"
+                          height="16"
+                          rx="4"
+                          fill="#0F172A"
+                          opacity="0.92"
+                        />
+                        <text
+                          x={cx}
+                          y={cy - 12}
+                          textAnchor="middle"
+                          fontSize="10"
+                          fontWeight="800"
+                          fill="#FFFFFF"
+                          fontFamily="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif"
+                        >
+                          {pt.ph.toFixed(2)}
+                        </text>
+                      </>
+                    ) : null}
 
-                {/* Área de captura invisible más grande para facilitar el toque/hover */}
-                <circle
-                  cx={cx}
-                  cy={cy}
-                  r="20"
-                  fill="transparent"
-                />
-              </g>
-            );
-          })}
+                    {/* Captura de toques amplia */}
+                    <circle cx={cx} cy={cy} r="20" fill="transparent" />
+                  </g>
+                );
+              })}
 
-          {/* Lecturas reales de matraz (si existen) */}
-          {lecturasReales &&
-            lecturasReales.map((lec, idx) => {
-              const cx = getX(lec.tiempo_minutos ?? lec.minutos ?? 0);
-              const cy = getY(lec.ph ?? 6.6);
-              return (
-                <g key={`real-${idx}`}>
+              {/* Hito de corte 4.50 proyectado si la fermentación sigue en curso */}
+              {ultimaLecturaReal && ultimaLecturaReal.ph > 4.50 ? (
+                <g>
                   <circle
-                    cx={cx}
-                    cy={cy}
-                    r="6"
-                    fill="#F59E0B"
-                    stroke="#0F172A"
-                    strokeWidth="2"
+                    cx={getX(Math.max(ultimaLecturaReal.minutos + 15, tiempoEstimadoFinal))}
+                    cy={yCorte450}
+                    r="12"
+                    fill="#EF4444"
+                    opacity="0.2"
+                  />
+                  <circle
+                    cx={getX(Math.max(ultimaLecturaReal.minutos + 15, tiempoEstimadoFinal))}
+                    cy={yCorte450}
+                    r="6.5"
+                    fill="#EF4444"
+                    stroke="#FFFFFF"
+                    strokeWidth="2.2"
+                  />
+                  <rect
+                    x={getX(Math.max(ultimaLecturaReal.minutos + 15, tiempoEstimadoFinal)) - 32}
+                    y={yCorte450 + 8}
+                    width="64"
+                    height="16"
+                    rx="4"
+                    fill="#FEF2F2"
+                    stroke="#EF4444"
+                    strokeWidth="1"
                   />
                   <text
-                    x={cx}
-                    y={cy - 10}
+                    x={getX(Math.max(ultimaLecturaReal.minutos + 15, tiempoEstimadoFinal))}
+                    y={yCorte450 + 20}
                     textAnchor="middle"
-                    fontSize="10"
+                    fontSize="9.5"
                     fontWeight="800"
-                    fill="#0F172A"
+                    fill="#B91C1C"
+                    fontFamily="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif"
                   >
-                    {lec.ph.toFixed(2)}
+                    ~{Math.max(ultimaLecturaReal.minutos + 15, tiempoEstimadoFinal)}m (4.50)
                   </text>
                 </g>
-              );
-            })}
+              ) : null}
+            </>
+          ) : (
+            /* Modo sin lecturas reales: curva nominal teórica con hitos de inspección */
+            sortedPuntos.map((pt, idx) => {
+              const cx = getX(pt.minutos);
+              const cy = getY(pt.ph);
+              const isCut = pt.ph <= 4.52;
+              const isHovered = hoverIndex === idx || selectedIndex === idx;
 
-          {/* Tooltip Dinámico Flotante en el Canvas */}
+              return (
+                <g
+                  key={`pt-${idx}`}
+                  style={{ cursor: 'pointer' }}
+                  onMouseEnter={() => setHoverIndex(idx)}
+                  onClick={() => setSelectedIndex(selectedIndex === idx ? null : idx)}
+                >
+                  {isHovered ? (
+                    <circle
+                      cx={cx}
+                      cy={cy}
+                      r={isCut ? 16 : 13}
+                      fill="none"
+                      stroke={isCut ? '#EF4444' : '#38BDF8'}
+                      strokeWidth="3"
+                      opacity="0.6"
+                    />
+                  ) : null}
+
+                  <circle
+                    cx={cx}
+                    cy={cy}
+                    r={isHovered ? 8 : isCut ? 6.5 : 5}
+                    fill={isCut ? '#EF4444' : isHovered ? '#0284C7' : '#0369A1'}
+                    stroke="#FFFFFF"
+                    strokeWidth={isHovered ? 3 : 2}
+                  />
+
+                  <circle cx={cx} cy={cy} r="20" fill="transparent" />
+                </g>
+              );
+            })
+          )}
+
+          {/* Tooltip Dinámico Flotante con Alto Contraste Directo (sin url(#id) frágil) */}
           {activePt ? (
             (() => {
               const tx = getX(activePt.minutos);
               const ty = getY(activePt.ph);
-              const isRightSide = tx > width - 180;
-              const boxX = isRightSide ? tx - 165 : tx + 12;
-              const boxY = Math.max(padTop, ty - 60);
+              const boxW = 208;
+              const boxH = 92;
+              const isRightSide = tx > width - (boxW + 28);
+              const rawBoxX = isRightSide ? tx - boxW - 12 : tx + 12;
+              const boxX = Math.max(padLeft + 4, Math.min(width - boxW - 6, rawBoxX));
+              const rawBoxY = ty > height - boxH - 36 ? ty - boxH - 10 : ty - 46;
+              const boxY = Math.max(6, Math.min(height - boxH - 8, rawBoxY));
+              const isReal = !!activePt.esReal;
+              const accentColor = isReal ? '#FBBF24' : '#38BDF8';
+              const phaseLabel =
+                activePt.ph <= 4.52
+                  ? 'Corte Óptimo'
+                  : activePt.ph <= 5.0
+                  ? 'Gelificación'
+                  : 'Acidificación';
+              const tempStr =
+                activePt.temperatura !== undefined && activePt.temperatura !== null
+                  ? `${Number(activePt.temperatura).toFixed(1)} °C`
+                  : '--';
+              const brixStr =
+                activePt.brix !== undefined && activePt.brix !== null
+                  ? `${Number(activePt.brix).toFixed(1)} °Bx`
+                  : '--';
 
               return (
-                <g filter="url(#shadow)">
+                <g style={{ filter: 'drop-shadow(0px 6px 12px rgba(15, 23, 42, 0.35))', pointerEvents: 'none' }}>
                   <rect
                     x={boxX}
                     y={boxY}
-                    width="155"
-                    height="58"
-                    rx="8"
-                    fill="url(#tooltipBg)"
-                    stroke="#38BDF8"
-                    strokeWidth="1.2"
+                    width={boxW}
+                    height={boxH}
+                    rx="10"
+                    fill="#0F172A"
+                    fillOpacity="0.97"
+                    stroke={accentColor}
+                    strokeWidth="1.6"
+                  />
+                  <rect
+                    x={boxX + 1}
+                    y={boxY + 1}
+                    width={boxW - 2}
+                    height="22"
+                    rx="9"
+                    fill="#1E293B"
                   />
                   <text
                     x={boxX + 10}
-                    y={boxY + 18}
-                    fontSize="10.5"
+                    y={boxY + 15.5}
+                    fontSize="9.5"
                     fontWeight="800"
-                    fill="#38BDF8"
+                    fill={accentColor}
                     fontFamily="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif"
                   >
-                    ⏱️ {activePt.minutos} min ({(activePt.minutos / 60).toFixed(1)} h)
+                    {isReal ? `● MEDICIÓN REAL #${(activeIdx ?? 0) + 1}` : `◆ PROYECCIÓN IA #${(activeIdx ?? 0) + 1}`}
                   </text>
                   <text
                     x={boxX + 10}
-                    y={boxY + 34}
-                    fontSize="11"
+                    y={boxY + 37}
+                    fontSize="10.5"
+                    fontWeight="700"
+                    fill="#E0F2FE"
+                    fontFamily="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif"
+                  >
+                    ⏱️ Tiempo: {activePt.minutos} min ({(activePt.minutos / 60).toFixed(2)} h)
+                  </text>
+                  <text
+                    x={boxX + 10}
+                    y={boxY + 56}
+                    fontSize="11.5"
                     fontWeight="900"
                     fill="#FFFFFF"
                     fontFamily="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif"
                   >
-                    pH: {activePt.ph.toFixed(2)}{' '}
-                    {activePt.ph <= 4.52 ? '(Corte Crítico)' : ''}
+                    🧪 pH: {activePt.ph.toFixed(2)}  •  {phaseLabel}
                   </text>
                   <text
                     x={boxX + 10}
-                    y={boxY + 49}
+                    y={boxY + 76}
                     fontSize="10"
                     fontWeight="600"
                     fill="#CBD5E1"
                     fontFamily="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif"
                   >
-                    Azúcar: {activePt.brix ? `${activePt.brix} °Bx` : '--'}
+                    🌡️ {tempStr}   |   🍯 Azúcar: {brixStr}
                   </text>
                 </g>
               );
@@ -480,7 +669,7 @@ export default function KineticCurveChart({
           <View style={styles.nativeMetricItem}>
             <Text style={styles.nativeMetricLabel}>Tiempo Estimado</Text>
             <Text style={[styles.nativeMetricVal, { color: '#0284C7' }]}>
-              {tiempoEstimadoMinutos ? `${tiempoEstimadoMinutos} min` : '255 min'}
+              {tiempoEstimadoFinal ? `${tiempoEstimadoFinal} min` : '255 min'}
             </Text>
           </View>
         </View>
@@ -497,7 +686,7 @@ export default function KineticCurveChart({
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.nativePointsContainer}
         >
-          {sortedPuntos.map((pt, idx) => {
+          {displayInteractivePts.map((pt, idx) => {
             const isSelected = activeIdx === idx;
             const isCut = pt.ph <= 4.52;
             const acidPct = Math.max(12, Math.min(100, ((6.8 - pt.ph) / (6.8 - 4.0)) * 100));
@@ -511,8 +700,11 @@ export default function KineticCurveChart({
                   isCut && styles.nativePointCardCut,
                 ]}
                 onPress={() => {
-                  setHoverIndex(idx);
-                  if (onSelectPoint) onSelectPoint(pt, idx);
+                  setSelectedIndex(selectedIndex === idx ? null : idx);
+                  setHoverIndex(null);
+                  if (typeof onSelectPoint === 'function') {
+                    onSelectPoint(pt, idx);
+                  }
                 }}
               >
                 <View style={[styles.nativeBadgePh, isCut && styles.nativeBadgePhCut]}>
@@ -558,14 +750,16 @@ export default function KineticCurveChart({
         <View style={styles.inspectorCard}>
           <View style={styles.inspectorRow}>
             <View style={styles.inspectorBadge}>
-              <Text style={styles.inspectorBadgeLabel}>Hito Activo</Text>
+              <Text style={styles.inspectorBadgeLabel}>
+                {activePt.esReal ? `Registro Real #${(activeIdx ?? 0) + 1}` : 'Hito Proyectado'}
+              </Text>
               <Text style={styles.inspectorBadgeVal}>
                 {activePt.minutos} min ({(activePt.minutos / 60).toFixed(2)} h)
               </Text>
             </View>
 
             <View style={styles.inspectorBadge}>
-              <Text style={styles.inspectorBadgeLabel}>pH Proyectado</Text>
+              <Text style={styles.inspectorBadgeLabel}>pH Registrado</Text>
               <Text
                 style={[
                   styles.inspectorBadgeVal,
@@ -577,9 +771,20 @@ export default function KineticCurveChart({
             </View>
 
             <View style={styles.inspectorBadge}>
+              <Text style={styles.inspectorBadgeLabel}>Temperatura</Text>
+              <Text style={[styles.inspectorBadgeVal, { color: '#059669' }]}>
+                {activePt.temperatura !== undefined && activePt.temperatura !== null
+                  ? `${Number(activePt.temperatura).toFixed(1)} °C`
+                  : '--'}
+              </Text>
+            </View>
+
+            <View style={styles.inspectorBadge}>
               <Text style={styles.inspectorBadgeLabel}>Consumo Azúcar</Text>
               <Text style={[styles.inspectorBadgeVal, { color: '#D97706' }]}>
-                {activePt.brix ? `${activePt.brix} °Brix` : '--'}
+                {activePt.brix !== undefined && activePt.brix !== null
+                  ? `${Number(activePt.brix).toFixed(1)} °Bx`
+                  : '--'}
               </Text>
             </View>
 
@@ -601,8 +806,18 @@ export default function KineticCurveChart({
       {/* Leyenda y Detalles Bioestadísticos */}
       <View style={styles.legendRow}>
         <View style={styles.legendItem}>
-          <View style={[styles.legendDot, { backgroundColor: '#0284C7' }]} />
-          <Text style={styles.legendText}>Curva Proyectada (Hill R²=0.9774)</Text>
+          <View style={[styles.legendDot, { backgroundColor: '#F59E0B', borderColor: '#0F172A', borderWidth: 1 }]} />
+          <View style={[styles.legendLine, { borderColor: '#0284C7', borderTopWidth: 3 }]} />
+          <Text style={styles.legendText}>
+            Lecturas Reales ({realPts.length}) — Curva Observada
+          </Text>
+        </View>
+
+        <View style={styles.legendItem}>
+          <View style={[styles.legendLine, { borderColor: '#0284C7', borderStyle: 'dashed' }]} />
+          <Text style={[styles.legendText, { color: '#0284C7' }]}>
+            Proyección IA a corte pH 4.50
+          </Text>
         </View>
 
         {superponer ? (
@@ -617,11 +832,6 @@ export default function KineticCurveChart({
         <View style={styles.legendItem}>
           <View style={[styles.legendLine, { borderColor: '#EF4444', borderStyle: 'dashed' }]} />
           <Text style={[styles.legendText, { color: '#DC2626' }]}>Corte Estricto pH 4.50</Text>
-        </View>
-
-        <View style={styles.legendItem}>
-          <View style={[styles.legendDot, { backgroundColor: '#D97706' }]} />
-          <Text style={[styles.legendText, { color: '#B45309' }]}>Consumo Azúcar (°Brix)</Text>
         </View>
       </View>
     </View>

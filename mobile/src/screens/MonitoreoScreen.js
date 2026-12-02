@@ -26,25 +26,37 @@ export default function MonitoreoScreen({ route, navigation }) {
 
   // Datos iniciales de ensayo por parámetros o predeterminado
   const paramEnsayo = route?.params?.ensayo || {};
-  const loteIdInicial = paramEnsayo.codigo || paramEnsayo.loteId || paramEnsayo.lote_id || 'LOTE-CHV-001';
+  const loteIdInicial = paramEnsayo.codigo || paramEnsayo.loteId || paramEnsayo.lote_id || null;
 
-  const [loteId, setLoteId] = useState(loteIdInicial);
+  const [loteId, setLoteId] = useState(loteIdInicial || 'LOTE-CHV-001');
+  const [lotesUsuario, setLotesUsuario] = useState([]);
+  const [sinLotesPropios, setSinLotesPropios] = useState(false);
   const [ensayoInfo, setEnsayoInfo] = useState({
-    lote_id: loteIdInicial,
-    investigador: paramEnsayo.investigador || user?.nombre || 'Carlos Delgado',
-    tipo_sustrato: paramEnsayo.tipoSustrato || 'vaca',
-    tipo_azucar: paramEnsayo.tipoAzucar || 'lactosa',
-    temperatura_c: paramEnsayo.temperaturaObjetivo || 42.0,
-    masa_inoculo_g: paramEnsayo.masaInoculoG || 18.75,
-    volumen_ml: paramEnsayo.volumenMl || 250,
+    lote_id: loteIdInicial || 'LOTE-CHV-001',
+    investigador: paramEnsayo.investigador || user?.nombre || 'Investigador ULEAM',
+    usuario_email: paramEnsayo.usuario_email || paramEnsayo.usuarioEmail || null,
+    es_referencia_cientifica: Boolean(paramEnsayo.es_referencia_cientifica),
+    tipo_sustrato: paramEnsayo.tipoSustrato || paramEnsayo.tipo_sustrato || 'vaca',
+    tipo_azucar: paramEnsayo.tipoAzucar || paramEnsayo.tipo_azucar || 'lactosa',
+    temperatura_c: paramEnsayo.temperaturaObjetivo || paramEnsayo.temperatura_c || 42.0,
+    masa_inoculo_g: paramEnsayo.masaInoculoG || paramEnsayo.masa_inoculo_g || 18.75,
+    volumen_ml: paramEnsayo.volumenMl || paramEnsayo.volumen_ml || 250,
+    estado: paramEnsayo.estado || 'EN_CURSO',
+    hora_inicio: '08:10',
   });
 
-  const [lecturas, setLecturas] = useState([
-    { tiempo_minutos: 0, ph: 6.68, temperatura: 42.0, indice_refraccion: 10.5 },
-    { tiempo_minutos: 60, ph: 6.20, temperatura: 42.1, indice_refraccion: 9.8 },
-    { tiempo_minutos: 120, ph: 5.45, temperatura: 41.8, indice_refraccion: 8.6 },
-    { tiempo_minutos: 180, ph: 4.85, temperatura: 42.0, indice_refraccion: 7.2 },
-  ]);
+  const sanitizeDecimal = (txt) => {
+    const cleaned = String(txt || '').replace(',', '.').replace(/[^0-9.]/g, '');
+    const parts = cleaned.split('.');
+    return parts.length > 2 ? `${parts[0]}.${parts.slice(1).join('')}` : cleaned;
+  };
+  const parseDecimal = (txt) => parseFloat(String(txt ?? '').replace(',', '.'));
+
+  const [lecturas, setLecturas] = useState(
+    Array.isArray(paramEnsayo.lecturas)
+      ? paramEnsayo.lecturas
+      : []
+  );
 
   const [cargandoLote, setCargandoLote] = useState(false);
   const [guardandoLectura, setGuardandoLectura] = useState(false);
@@ -54,6 +66,10 @@ export default function MonitoreoScreen({ route, navigation }) {
   const [phInput, setPhInput] = useState('4.58');
   const [tempInput, setTempInput] = useState('42.0');
   const [brixInput, setBrixInput] = useState('6.0');
+
+  // Asistente temporal por hora de reloj o minutos para bromatólogos
+  const [horaMedicionInput, setHoraMedicionInput] = useState('');
+  const [calcFeedback, setCalcFeedback] = useState(null);
 
   // Input para viscosidad final
   const [viscosidadFinalInput, setViscosidadFinalInput] = useState('2639');
@@ -69,7 +85,105 @@ export default function MonitoreoScreen({ route, navigation }) {
     diagnostico: 'Acidificación a ritmo nominal estándar de laboratorio.',
   });
 
-  // Carga reactiva del lote desde SQLite
+  // Carga reactiva de los lotes pertenecientes al usuario para el selector rápido
+  const cargarLotesDeUsuario = useCallback(async () => {
+    try {
+      const trials = await ensayosService.getEnsayos({
+        usuarioEmail: user?.email,
+        misEnsayos: true,
+      });
+      const lista = Array.isArray(trials) ? trials : [];
+      setLotesUsuario(lista);
+
+      const incoming = route?.params?.ensayo?.codigo || route?.params?.ensayo?.loteId || route?.params?.ensayo?.lote_id || route?.params?.loteId;
+
+      if (incoming) {
+        setSinLotesPropios(false);
+        handleCambiarLote(incoming);
+      } else if (lista.length > 0) {
+        setSinLotesPropios(false);
+        // Si el lote actual es el de ejemplo por defecto o no está en los lotes del usuario, seleccionar el más reciente del usuario
+        const existeActual = lista.some((l) => l.lote_id === loteId);
+        if (!existeActual) {
+          handleCambiarLote(lista[0].lote_id);
+        }
+      } else {
+        // El usuario no tiene ningún lote propio creado
+        setSinLotesPropios(true);
+      }
+    } catch (e) {
+      console.warn('[Monitoreo] No se pudieron precargar lotes del usuario:', e.message);
+    }
+  }, [user, route?.params, loteId]);
+
+  useEffect(() => {
+    cargarLotesDeUsuario();
+  }, [user]);
+
+  // Refrescar al recibir foco de navegación
+  useEffect(() => {
+    const unsubscribe = navigation?.addListener?.('focus', () => {
+      cargarLotesDeUsuario();
+      const incoming = route?.params?.ensayo?.codigo || route?.params?.ensayo?.loteId || route?.params?.ensayo?.lote_id || route?.params?.loteId;
+      if (incoming && incoming !== loteId) {
+        handleCambiarLote(incoming);
+      }
+    });
+    return unsubscribe;
+  }, [navigation, cargarLotesDeUsuario, route?.params, loteId]);
+
+  // Escuchar navegación reactiva directa con parámetros
+  useEffect(() => {
+    const incoming = route?.params?.ensayo?.codigo || route?.params?.ensayo?.loteId || route?.params?.ensayo?.lote_id || route?.params?.loteId;
+    if (incoming && incoming !== loteId) {
+      handleCambiarLote(incoming);
+    }
+  }, [route?.params]);
+
+  // Cambio interactivo de lote activo desde la interfaz
+  const handleCambiarLote = async (nuevoLoteId) => {
+    setLoteId(nuevoLoteId);
+    setCargandoLote(true);
+    setCalcFeedback(null);
+    try {
+      const data = await ensayosService.getEnsayoPorLoteId(nuevoLoteId);
+      if (data) {
+        setEnsayoInfo({
+          lote_id: data.lote_id || nuevoLoteId,
+          investigador: data.investigador || user?.nombre || 'Investigador ULEAM',
+          usuario_email: data.usuario_email || data.usuarioEmail || null,
+          es_referencia_cientifica: Boolean(data.es_referencia_cientifica),
+          tipo_sustrato: data.tipo_sustrato || 'vaca',
+          tipo_azucar: data.tipo_azucar || 'lactosa',
+          temperatura_c: Number(data.temperatura_c || 42.0),
+          masa_inoculo_g: Number(data.masa_inoculo_g || 18.75),
+          volumen_ml: Number(data.volumen_ml || 250),
+          estado: data.estado || 'EN_CURSO',
+          creado_en: data.creado_en,
+          hora_inicio: data.hora_inicio || (data.creado_en ? new Date(data.creado_en).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '08:10'),
+        });
+        const estNorm = String(data.estado || '').toLowerCase();
+        setEnsayoFinalizado(estNorm === 'finalizado' || estNorm === 'completado');
+        if (data.viscosidad_final !== null && data.viscosidad_final !== undefined) {
+          setViscosidadFinalInput(String(data.viscosidad_final));
+        }
+        const lecs = Array.isArray(data.lecturas) ? data.lecturas : [];
+        setLecturas(lecs);
+        if (lecs.length > 0) {
+          sugerirProximaLectura(lecs);
+        } else {
+          setMinutosInput('0');
+          setPhInput(data.tipo_sustrato === 'avena' ? '7.40' : '6.68');
+        }
+      }
+    } catch (err) {
+      console.warn('[Monitoreo] Error al cambiar lote:', err.message);
+    } finally {
+      setCargandoLote(false);
+    }
+  };
+
+  // Carga reactiva del lote desde la base de datos
   const cargarDatosLote = useCallback(async () => {
     try {
       setCargandoLote(true);
@@ -78,16 +192,30 @@ export default function MonitoreoScreen({ route, navigation }) {
         setEnsayoInfo({
           lote_id: data.lote_id || loteId,
           investigador: data.investigador || ensayoInfo.investigador,
+          usuario_email: data.usuario_email || data.usuarioEmail || ensayoInfo.usuario_email || null,
+          es_referencia_cientifica: Boolean(data.es_referencia_cientifica),
           tipo_sustrato: data.tipo_sustrato || ensayoInfo.tipo_sustrato,
           tipo_azucar: data.tipo_azucar || ensayoInfo.tipo_azucar,
           temperatura_c: Number(data.temperatura_c || 42.0),
           masa_inoculo_g: Number(data.masa_inoculo_g || 18.75),
           volumen_ml: Number(data.volumen_ml || 250),
+          estado: data.estado || ensayoInfo.estado || 'EN_CURSO',
+          creado_en: data.creado_en || ensayoInfo.creado_en,
+          hora_inicio: data.hora_inicio || ensayoInfo.hora_inicio || '08:10',
         });
+        const estNorm = String(data.estado || '').toLowerCase();
+        setEnsayoFinalizado(estNorm === 'finalizado' || estNorm === 'completado');
+        if (data.viscosidad_final !== null && data.viscosidad_final !== undefined) {
+          setViscosidadFinalInput(String(data.viscosidad_final));
+        }
 
-        if (Array.isArray(data.lecturas) && data.lecturas.length > 0) {
-          setLecturas(data.lecturas);
-          sugerirProximaLectura(data.lecturas);
+        const lecs = Array.isArray(data.lecturas) ? data.lecturas : [];
+        setLecturas(lecs);
+        if (lecs.length > 0) {
+          sugerirProximaLectura(lecs);
+        } else {
+          setMinutosInput('0');
+          setPhInput(data.tipo_sustrato === 'avena' ? '7.40' : '6.68');
         }
       }
     } catch (err) {
@@ -106,6 +234,117 @@ export default function MonitoreoScreen({ route, navigation }) {
     recalcularCineticas(lecturas);
   }, [lecturas]);
 
+  // Helper para bromatólogos: usar hora actual o calcular minutos desde hora de inicio
+  const aplicarHoraActual = () => {
+    const ahora = new Date();
+    const hh = String(ahora.getHours()).padStart(2, '0');
+    const mm = String(ahora.getMinutes()).padStart(2, '0');
+    const horaActualStr = `${hh}:${mm}`;
+    setHoraMedicionInput(horaActualStr);
+
+    let minutosCalc = 0;
+    if (ensayoInfo.creado_en) {
+      const diffMs = ahora.getTime() - new Date(ensayoInfo.creado_en).getTime();
+      minutosCalc = Math.max(0, Math.round(diffMs / 60000));
+    } else {
+      const horaBaseStr = ensayoInfo.hora_inicio || '08:10';
+      const [hB, mB] = horaBaseStr.split(':').map(Number);
+      const minutosBase = (hB || 8) * 60 + (mB || 10);
+      const minutosAhora = ahora.getHours() * 60 + ahora.getMinutes();
+      minutosCalc = Math.max(0, minutosAhora - minutosBase);
+    }
+
+    setMinutosInput(String(minutosCalc));
+    setCalcFeedback(`🕒 Hora fijada a las ${horaActualStr} (${minutosCalc} min transcurridos desde inicio)`);
+  };
+
+  const calcularMinutosDesdeHora = (horaTexto) => {
+    setHoraMedicionInput(horaTexto);
+    const partes = horaTexto.split(':');
+    if (partes.length === 2) {
+      const h = parseInt(partes[0], 10);
+      const m = parseInt(partes[1], 10);
+      if (!isNaN(h) && !isNaN(m) && h >= 0 && h < 24 && m >= 0 && m < 60) {
+        const horaBaseStr = ensayoInfo.hora_inicio || '08:10';
+        const [hB, mB] = horaBaseStr.split(':').map(Number);
+        const minutosBase = (hB || 8) * 60 + (mB || 10);
+        const minutosIngresados = h * 60 + m;
+        const diff = Math.max(0, minutosIngresados - minutosBase);
+        setMinutosInput(String(diff));
+        setCalcFeedback(`⏱️ ${diff} min calculados desde las ${horaBaseStr}`);
+      }
+    }
+  };
+
+  // Generador dinámico de la trayectoria cinética proyectada (Modelo Hill)
+  // Garantiza que la curva pase exactamente por los puntos reales observados y no se desplome
+  const calcularPuntosCurva = () => {
+    const corteMin = estimacion.tiempoCorteMinutos || 255;
+    const sustrato = ensayoInfo.tipo_sustrato || 'vaca';
+    const tempRef = ensayoInfo.temperatura_c ?? 42.0;
+
+    if (!lecturas || lecturas.length === 0) {
+      const ph0 = sustrato === 'avena' ? 7.40 : 6.68;
+      return [
+        { minutos: 0, ph: ph0, temperatura: tempRef, brix: 10.5 },
+        { minutos: Math.round(corteMin * 0.25), ph: Number((ph0 - (ph0 - 4.5) * 0.22).toFixed(2)), temperatura: tempRef, brix: 9.6 },
+        { minutos: Math.round(corteMin * 0.50), ph: Number((ph0 - (ph0 - 4.5) * 0.55).toFixed(2)), temperatura: tempRef, brix: 8.3 },
+        { minutos: Math.round(corteMin * 0.75), ph: Number((ph0 - (ph0 - 4.5) * 0.85).toFixed(2)), temperatura: tempRef, brix: 6.9 },
+        { minutos: corteMin, ph: 4.50, temperatura: tempRef, brix: 5.7 },
+      ];
+    }
+
+    if (lecturas.length === 1) {
+      const p0 = Number(lecturas[0].ph);
+      const m0 = Number(lecturas[0].tiempo_minutos ?? lecturas[0].minutos ?? 0);
+      const t0 = lecturas[0].temperatura ?? tempRef;
+      const b0 = lecturas[0].indice_refraccion ?? 10.5;
+      return [
+        { minutos: m0, ph: p0, temperatura: t0, brix: b0 },
+        { minutos: Math.round(m0 + (corteMin - m0) * 0.3), ph: Number((p0 - (p0 - 4.5) * 0.25).toFixed(2)), temperatura: tempRef, brix: Number(Math.max(5.7, b0 - 1.1).toFixed(1)) },
+        { minutos: Math.round(m0 + (corteMin - m0) * 0.6), ph: Number((p0 - (p0 - 4.5) * 0.65).toFixed(2)), temperatura: tempRef, brix: Number(Math.max(5.7, b0 - 2.6).toFixed(1)) },
+        { minutos: corteMin, ph: 4.50, temperatura: tempRef, brix: 5.7 },
+      ];
+    }
+
+    // Ordenar cronológicamente todas las lecturas de matraz
+    const ordenadas = [...lecturas]
+      .map((l) => ({
+        minutos: Number(l.tiempo_minutos ?? l.minutos ?? 0),
+        ph: Number(l.ph),
+        temperatura: l.temperatura ?? tempRef,
+        brix: l.indice_refraccion ?? null,
+      }))
+      .sort((a, b) => a.minutos - b.minutos);
+
+    const ult = ordenadas[ordenadas.length - 1];
+
+    // Si la fermentación ya llegó a corte pH 4.50
+    if (ult.ph <= 4.50) {
+      return ordenadas;
+    }
+
+    // Proyección armónica hacia corte pH 4.50 desde la última lectura real
+    const puntos = [...ordenadas];
+    const tiempoRestante = Math.max(10, corteMin - ult.minutos);
+    const deltaPhRestante = ult.ph - 4.50;
+
+    if (tiempoRestante > 30 && deltaPhRestante > 0.1) {
+      const midMin = Math.round(ult.minutos + tiempoRestante * 0.5);
+      const midPh = Number((ult.ph - deltaPhRestante * 0.52).toFixed(2));
+      puntos.push({ minutos: midMin, ph: midPh, temperatura: tempRef, brix: 6.8 });
+    }
+
+    puntos.push({
+      minutos: Math.max(ult.minutos + 15, corteMin),
+      ph: 4.50,
+      temperatura: tempRef,
+      brix: 5.7,
+    });
+
+    return puntos;
+  };
+
   const sugerirProximaLectura = (lista) => {
     if (!lista || lista.length === 0) return;
     const ult = lista[lista.length - 1];
@@ -118,10 +357,20 @@ export default function MonitoreoScreen({ route, navigation }) {
   };
 
   const recalcularCineticas = (lista) => {
+    const nominales = {
+      vaca: 255,
+      avena: 360,
+      almendra: 360,
+      soya: 300,
+      chocho: 300,
+      coco: 330,
+    };
+    const nominal = nominales[ensayoInfo.tipo_sustrato] || 255;
+
     if (!lista || lista.length < 2) {
       setEstimacion({
-        tiempoCorteHoras: 4.25,
-        tiempoCorteMinutos: 255,
+        tiempoCorteHoras: parseFloat((nominal / 60).toFixed(2)),
+        tiempoCorteMinutos: nominal,
         diferenciaMinutos: 0,
         ritmo: 1.0,
         confianza: 'Estimación Teórica (± 30 min)',
@@ -139,7 +388,7 @@ export default function MonitoreoScreen({ route, navigation }) {
       setEstimacion({
         tiempoCorteHoras: parseFloat((tkMin / 60).toFixed(2)),
         tiempoCorteMinutos: tkMin,
-        diferenciaMinutos: tkMin - 255,
+        diferenciaMinutos: tkMin - nominal,
         ritmo: 1.0,
         confianza: 'Corte Alcanzado (100%)',
         diagnostico: '🛑 ¡Punto de corte crítico pH 4.50 alcanzado! Suspender incubación y medir viscosidad.',
@@ -153,8 +402,9 @@ export default function MonitoreoScreen({ route, navigation }) {
     const phRestante = Math.max(0, tk.ph - 4.50);
     const minRestantes = Math.max(1, Math.round(phRestante / (tasa || 0.0068)));
     const corteEstimado = tkMin + minRestantes;
-    const dif = corteEstimado - 255;
-    const ritmo = parseFloat(((deltaPh / (deltaT || 1)) / 0.0068).toFixed(2));
+    const dif = corteEstimado - nominal;
+    const tasaNominal = (t0.ph - 4.50) / nominal;
+    const ritmo = parseFloat(((deltaPh / (deltaT || 1)) / (tasaNominal || 0.0068)).toFixed(2));
 
     let confianza = 'Baja (± 25 min)';
     if (lista.length >= 4 || tkMin >= 180) confianza = 'Muy Alta (± 5 min)';
@@ -175,18 +425,46 @@ export default function MonitoreoScreen({ route, navigation }) {
     });
   };
 
+  const userEmailNorm = String(user?.email || '').trim().toLowerCase();
+  const ownerEmailNorm = String(ensayoInfo.usuario_email || '').trim().toLowerCase();
+  const esReferenciaUleam =
+    sinLotesPropios ||
+    Boolean(ensayoInfo.es_referencia_cientifica) ||
+    String(loteId || '').startsWith('LOTE-CHV-00');
+  const esOtroInvestigador =
+    !!ownerEmailNorm &&
+    ownerEmailNorm !== 'laboratorio@uleam.edu.ec' &&
+    (!userEmailNorm || ownerEmailNorm !== userEmailNorm);
+  const esSoloLectura = esReferenciaUleam || esOtroInvestigador;
+
+  const mostrarAvisoSoloLectura = (msg) => {
+    const texto = msg || 'Este lote pertenece a otro investigador y está protegido en modo solo lectura.';
+    if (Platform.OS === 'web') {
+      window.alert(texto);
+    } else {
+      Alert.alert('Solo Lectura', texto);
+    }
+  };
+
   const handleAgregarLectura = async () => {
-    const min = parseFloat(minutosInput);
-    const ph = parseFloat(phInput);
-    const temp = parseFloat(tempInput) || ensayoInfo.temperatura_c;
-    const brix = brixInput ? parseFloat(brixInput) : null;
+    if (esSoloLectura) {
+      mostrarAvisoSoloLectura('No puedes modificar o agregar lecturas en un lote que pertenece a otro usuario.');
+      return;
+    }
+
+    const min = parseDecimal(minutosInput);
+    const ph = parseDecimal(phInput);
+    const tempParsed = parseDecimal(tempInput);
+    const temp = Number.isFinite(tempParsed) ? tempParsed : ensayoInfo.temperatura_c;
+    const brixParsed = brixInput ? parseDecimal(brixInput) : NaN;
+    const brix = Number.isFinite(brixParsed) ? brixParsed : null;
 
     if (isNaN(min) || min < 0) {
       Alert.alert('Minutos inválidos', 'Por favor ingrese un tiempo en minutos válido (>= 0).');
       return;
     }
-    if (isNaN(ph) || ph < 3.8 || ph > 7.2) {
-      Alert.alert('pH fuera de rango', 'El pH medido debe encontrarse dentro del rango biológico [3.80 – 7.20].');
+    if (isNaN(ph) || ph < 3.8 || ph > 7.8) {
+      Alert.alert('pH fuera de rango', 'El pH medido debe encontrarse dentro del rango biológico [3.80 – 7.80].');
       return;
     }
 
@@ -200,12 +478,7 @@ export default function MonitoreoScreen({ route, navigation }) {
         indice_refraccion: brix,
       };
 
-      // Intentar persistir en SQLite
-      try {
-        await ensayosService.agregarLectura(loteId, nuevaLectura);
-      } catch (e) {
-        console.warn('[Monitoreo] Guardado local de lectura:', e.message);
-      }
+      await ensayosService.agregarLectura(loteId, nuevaLectura);
 
       const copia = [...lecturas];
       const idxExist = copia.findIndex((l) => (l.tiempo_minutos ?? l.minutos) === min);
@@ -226,38 +499,52 @@ export default function MonitoreoScreen({ route, navigation }) {
       }
     } catch (err) {
       console.error('Error al agregar lectura:', err);
+      const msg = err?.response?.data?.message || err.message || 'No fue posible guardar la lectura.';
+      mostrarAvisoSoloLectura(msg);
     } finally {
       setGuardandoLectura(false);
     }
   };
 
   const handleEliminarLectura = async (minuto) => {
+    if (esSoloLectura) {
+      mostrarAvisoSoloLectura('No puedes eliminar lecturas de un lote de otro investigador.');
+      return;
+    }
     try {
-      try {
-        await ensayosService.eliminarLectura(loteId, minuto);
-      } catch (_) {}
-
+      await ensayosService.eliminarLectura(loteId, minuto);
       const filtradas = lecturas.filter((l) => (l.tiempo_minutos ?? l.minutos) !== minuto);
       setLecturas(filtradas);
     } catch (err) {
       console.error('Error al eliminar lectura:', err);
+      const msg = err?.response?.data?.message || err.message || 'No fue posible eliminar la lectura.';
+      mostrarAvisoSoloLectura(msg);
     }
   };
 
-  const handleFinalizarEnsayo = () => {
-    const visc = parseFloat(viscosidadFinalInput);
-
-    setEnsayoFinalizado(true);
-    Alert.alert(
-      '✅ Ensayo Concluido',
-      `Fermentación culminada exitosamente.${Number.isFinite(visc) && visc > 0 ? ` Viscosidad final registrada: ${visc} mPa·s (rotor 4, 60 rpm).` : ' La viscosidad queda pendiente de medición final.'}`,
-      [
-        {
-          text: 'Ver en Ensayos Archivados',
-          onPress: () => navigation.navigate('EnsayosArchivados'),
-        },
-      ]
-    );
+  const handleFinalizarEnsayo = async () => {
+    if (esSoloLectura) {
+      mostrarAvisoSoloLectura('Solo el propietario del lote puede concluir este ensayo.');
+      return;
+    }
+    const visc = parseDecimal(viscosidadFinalInput);
+    try {
+      await ensayosService.finalizarEnsayo(loteId, Number.isFinite(visc) && visc > 0 ? visc : null);
+      setEnsayoFinalizado(true);
+      Alert.alert(
+        '✅ Ensayo Concluido',
+        `Fermentación culminada exitosamente.${Number.isFinite(visc) && visc > 0 ? ` Viscosidad final registrada: ${visc} mPa·s (rotor 4, 60 rpm).` : ' La viscosidad queda pendiente de medición final.'}`,
+        [
+          {
+            text: 'Ver en Ensayos Archivados',
+            onPress: () => navigation.navigate('EnsayosArchivados'),
+          },
+        ]
+      );
+    } catch (err) {
+      const msg = err?.response?.data?.message || err.message || 'No fue posible finalizar el ensayo.';
+      mostrarAvisoSoloLectura(msg);
+    }
   };
 
   const handleExportar = async (formato) => {
@@ -326,6 +613,88 @@ export default function MonitoreoScreen({ route, navigation }) {
             navigation={navigation}
           />
 
+      {/* Selector Rápido de Lotes del Investigador */}
+      <View style={styles.lotSelectorBar}>
+        <View style={styles.lotSelectorHeader}>
+          <ScientificIcon name="flask" size={14} color="#0284C7" style={{ marginRight: 6 }} />
+          <Text style={styles.lotSelectorLabel}>
+            Lotes Activos ({lotesUsuario.length}):
+          </Text>
+        </View>
+
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.lotPillsContainer}
+        >
+          {lotesUsuario.map((lote) => {
+            const esActivo = lote.lote_id === loteId;
+            return (
+              <Pressable
+                key={lote.lote_id || lote.id}
+                style={[styles.lotPill, esActivo && styles.lotPillActive]}
+                onPress={() => handleCambiarLote(lote.lote_id)}
+                accessibilityLabel={`Cambiar al lote ${lote.lote_id}`}
+              >
+                <Text style={[styles.lotPillText, esActivo && styles.lotPillTextActive]}>
+                  {lote.lote_id}
+                </Text>
+                {esActivo && <View style={styles.lotPillDot} />}
+              </Pressable>
+            );
+          })}
+
+          <Pressable
+            style={styles.lotPillAdd}
+            onPress={() => navigation.navigate('NuevoEnsayo')}
+            accessibilityLabel="Iniciar nuevo lote"
+          >
+            <ScientificIcon name="plus" size={12} color="#0284C7" style={{ marginRight: 4 }} />
+            <Text style={styles.lotPillAddText}>+ Nuevo Lote</Text>
+          </Pressable>
+
+          <Pressable
+            style={styles.lotPillArchive}
+            onPress={() => navigation.navigate('EnsayosArchivados')}
+            accessibilityLabel="Ir a ensayos archivados"
+          >
+            <ScientificIcon name="archive" size={12} color="#64748B" style={{ marginRight: 4 }} />
+            <Text style={styles.lotPillArchiveText}>📁 Ver Todos</Text>
+          </Pressable>
+        </ScrollView>
+      </View>
+
+      {/* Banner explicativo si el usuario no tiene lotes propios creados todavía */}
+      {sinLotesPropios && (
+        <View style={styles.emptyUserLotsCard}>
+          <View style={styles.emptyUserLotsHeader}>
+            <ScientificIcon name="info" size={16} color="#0284C7" style={{ marginRight: 8 }} />
+            <Text style={styles.emptyUserLotsTitle}>
+              Sin lotes propios registrados aún ({user?.nombre || user?.email || 'Investigador'})
+            </Text>
+          </View>
+          <Text style={styles.emptyUserLotsText}>
+            Actualmente estás visualizando el lote de referencia científica de la ULEAM ({loteId}). Inicia tu propio ensayo experimental para comenzar a registrar y monitorear tus lecturas.
+          </Text>
+          <View style={styles.emptyUserLotsActions}>
+            <Pressable
+              style={styles.btnCrearPrimerLote}
+              onPress={() => navigation.navigate('NuevoEnsayo')}
+            >
+              <ScientificIcon name="plus" size={13} color="#FFFFFF" style={{ marginRight: 6 }} />
+              <Text style={styles.btnCrearPrimerLoteText}>+ Iniciar Mi Primer Ensayo</Text>
+            </Pressable>
+            <Pressable
+              style={styles.btnExplorarArchivados}
+              onPress={() => navigation.navigate('EnsayosArchivados')}
+            >
+              <ScientificIcon name="archive" size={13} color="#0369A1" style={{ marginRight: 6 }} />
+              <Text style={styles.btnExplorarArchivadosText}>📁 Ver Ensayos Archivados</Text>
+            </Pressable>
+          </View>
+        </View>
+      )}
+
       {/* Encabezado del Ensayo Activo */}
       <View style={styles.cardHeader}>
         <View style={styles.cardHeaderTop}>
@@ -334,7 +703,14 @@ export default function MonitoreoScreen({ route, navigation }) {
               <ScientificIcon name="clock" size={13} color="#0284C7" style={{ marginRight: 5 }} />
               <Text style={styles.eyebrow}>Monitoreo Cinético en Vivo</Text>
             </View>
-            <Text style={styles.loteTitle}>{ensayoInfo.lote_id}</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <Text style={styles.loteTitle}>{ensayoInfo.lote_id}</Text>
+              {(sinLotesPropios || loteId.startsWith('LOTE-CHV-00')) && (
+                <View style={styles.refBadge}>
+                  <Text style={styles.refBadgeText}>REFERENCIA ULEAM</Text>
+                </View>
+              )}
+            </View>
           </View>
           <View style={styles.exportBadges}>
             <Pressable style={[styles.exportPill, { backgroundColor: '#DC2626' }]} onPress={() => handleExportar('pdf')}>
@@ -353,10 +729,19 @@ export default function MonitoreoScreen({ route, navigation }) {
         </View>
 
         <Text style={styles.subMeta}>
-          Responsable: {ensayoInfo.investigador} • Matriz: {String(ensayoInfo.tipo_sustrato).toUpperCase()} ({String(ensayoInfo.tipo_azucar).toUpperCase()})
+          Responsable: {ensayoInfo.investigador} {ensayoInfo.usuario_email ? `(${ensayoInfo.usuario_email})` : ''} • Matriz: {String(ensayoInfo.tipo_sustrato).toUpperCase()} ({String(ensayoInfo.tipo_azucar).toUpperCase()})
           • Temp: {ensayoInfo.temperatura_c} °C • Inóculo: {ensayoInfo.masa_inoculo_g} g
         </Text>
       </View>
+
+      {esSoloLectura && !sinLotesPropios && (
+        <View style={styles.soloLecturaBanner}>
+          <Text style={styles.soloLecturaTitle}>🔒 Modo Solo Lectura (Privacidad de Cuenta)</Text>
+          <Text style={styles.soloLecturaText}>
+            Este lote pertenece a {ensayoInfo.investigador} ({ownerEmailNorm || 'Referencia ULEAM'}). Puedes inspeccionar la curva y exportar reportes PDF/CSV/JSON, pero solo su creador puede agregar lecturas o editarlo.
+          </Text>
+        </View>
+      )}
 
       {/* Alertas Biológicas */}
       {fueraDeRangoTermico && (
@@ -447,13 +832,7 @@ export default function MonitoreoScreen({ route, navigation }) {
         subtitulo={`Puntos reales de matraz contrastados con la asíntota proyectada hacia corte 4.50 (~${estimacion.tiempoCorteHoras} h)`}
         tiempoCorteMinutos={estimacion.tiempoCorteMinutos}
         lecturasReales={lecturas}
-        puntos={[
-          { minutos: 0, ph: 6.68 },
-          { minutos: 60, ph: 6.20 },
-          { minutos: 120, ph: 5.45 },
-          { minutos: 180, ph: 4.85 },
-          { minutos: estimacion.tiempoCorteMinutos || 255, ph: 4.50 },
-        ]}
+        puntos={calcularPuntosCurva()}
       />
 
       {/* Escala Reológica de Firmeza del Gel */}
@@ -462,9 +841,56 @@ export default function MonitoreoScreen({ route, navigation }) {
       />
 
       {/* Formulario de Nueva Lectura Periódica */}
-      {!ensayoFinalizado && (
+      {!ensayoFinalizado && !esSoloLectura && (
         <View style={styles.formCard}>
-          <Text style={styles.sectionTitle}>Registrar Nueva Lectura en SQLite</Text>
+          <Text style={styles.sectionTitle}>Registrar Nueva Lectura</Text>
+
+          {/* Asistente Temporal y Hora de Reloj para Bromatología */}
+          <View style={styles.timeAssistantCard}>
+            <View style={styles.timeAssistantHeader}>
+              <View style={styles.timeAssistantTitleRow}>
+                <ScientificIcon name="clock" size={13} color="#0284C7" style={{ marginRight: 5 }} />
+                <Text style={styles.timeAssistantTitle}>Tiempo Transcurrido (Minutos u Hora de Reloj)</Text>
+              </View>
+              <Pressable
+                style={styles.btnHoraActual}
+                onPress={aplicarHoraActual}
+                accessibilityLabel="Usar hora actual del sistema"
+              >
+                <Text style={styles.btnHoraActualText}>🕒 Usar Hora Actual</Text>
+              </Pressable>
+            </View>
+
+            <View style={styles.timeInputsRow}>
+              <View style={styles.timeInputSubCol}>
+                <Text style={styles.timeInputSubLabel}>Hora de medición (ej. 10:30):</Text>
+                <TextInput
+                  style={styles.textInputSm}
+                  value={horaMedicionInput}
+                  onChangeText={calcularMinutosDesdeHora}
+                  placeholder="HH:MM"
+                  placeholderTextColor="#94A3B8"
+                />
+              </View>
+              <View style={styles.timeInputSubCol}>
+                <Text style={styles.timeInputSubLabel}>Minutos calculados / manual:</Text>
+                <TextInput
+                  style={styles.textInputSmBold}
+                  value={minutosInput}
+                  onChangeText={(val) => {
+                    setMinutosInput(val);
+                    setCalcFeedback(null);
+                  }}
+                  keyboardType="numeric"
+                  placeholder="Minutos"
+                />
+              </View>
+            </View>
+
+            {calcFeedback ? (
+              <Text style={styles.timeFeedbackText}>{calcFeedback}</Text>
+            ) : null}
+          </View>
 
           <View style={styles.inputRow}>
             <View style={styles.inputCol}>
@@ -483,8 +909,8 @@ export default function MonitoreoScreen({ route, navigation }) {
               <TextInput
                 style={styles.textInput}
                 value={phInput}
-                onChangeText={setPhInput}
-                keyboardType="numeric"
+                onChangeText={(val) => setPhInput(sanitizeDecimal(val))}
+                keyboardType="decimal-pad"
                 placeholder="4.60"
               />
             </View>
@@ -494,8 +920,8 @@ export default function MonitoreoScreen({ route, navigation }) {
               <TextInput
                 style={styles.textInput}
                 value={tempInput}
-                onChangeText={setTempInput}
-                keyboardType="numeric"
+                onChangeText={(val) => setTempInput(sanitizeDecimal(val))}
+                keyboardType="decimal-pad"
                 placeholder="42.0"
               />
             </View>
@@ -505,8 +931,8 @@ export default function MonitoreoScreen({ route, navigation }) {
               <TextInput
                 style={styles.textInput}
                 value={brixInput}
-                onChangeText={setBrixInput}
-                keyboardType="numeric"
+                onChangeText={(val) => setBrixInput(sanitizeDecimal(val))}
+                keyboardType="decimal-pad"
                 placeholder="6.0"
               />
             </View>
@@ -522,7 +948,7 @@ export default function MonitoreoScreen({ route, navigation }) {
             ) : (
               <View style={styles.btnRowFlex}>
                 <ScientificIcon name="plus" size={14} color="#FFFFFF" style={{ marginRight: 6 }} />
-                <Text style={styles.btnGuardarLecturaText}>Guardar Lectura en SQLite</Text>
+                <Text style={styles.btnGuardarLecturaText}>Guardar Lectura</Text>
               </View>
             )}
           </Pressable>
@@ -530,7 +956,7 @@ export default function MonitoreoScreen({ route, navigation }) {
       )}
 
       {/* Cierre y Viscosidad Final Opcional */}
-      {!ensayoFinalizado && (
+      {!ensayoFinalizado && !esSoloLectura && (
         <View style={styles.cierreCard}>
           <Text style={styles.sectionTitle}>Corte & Viscosidad Final (opcional / al finalizar)</Text>
           <Text style={styles.cierreDesc}>
@@ -544,8 +970,8 @@ export default function MonitoreoScreen({ route, navigation }) {
             <TextInput
               style={[styles.textInput, { flex: 1, marginRight: 8 }]}
               value={viscosidadFinalInput}
-              onChangeText={setViscosidadFinalInput}
-              keyboardType="numeric"
+              onChangeText={(val) => setViscosidadFinalInput(sanitizeDecimal(val))}
+              keyboardType="decimal-pad"
               placeholder="Viscosidad (mPa·s / cP)"
             />
             <Pressable style={styles.btnFinalizar} onPress={handleFinalizarEnsayo}>
@@ -590,7 +1016,7 @@ export default function MonitoreoScreen({ route, navigation }) {
               <Text style={styles.td}>{t.toFixed(1)} °C</Text>
               <Text style={styles.td}>{bx !== null && bx !== undefined ? `${bx}°Bx` : '--'}</Text>
               <View style={[styles.td, { flex: 0.6, alignItems: 'center' }]}>
-                {idx > 0 ? (
+                {idx > 0 && !esSoloLectura ? (
                   <Pressable
                     style={styles.delBtn}
                     onPress={() => handleEliminarLectura(m)}
@@ -598,7 +1024,7 @@ export default function MonitoreoScreen({ route, navigation }) {
                     <Text style={styles.delBtnText}>✕</Text>
                   </Pressable>
                 ) : (
-                  <Text style={{ fontSize: 10, color: '#94A3B8' }}>T0</Text>
+                  <Text style={{ fontSize: 10, color: '#94A3B8' }}>{idx === 0 ? 'T0' : '🔒'}</Text>
                 )}
               </View>
             </View>
@@ -975,5 +1401,255 @@ const styles = StyleSheet.create({
     color: '#B91C1C',
     fontSize: 11,
     fontWeight: '700',
+  },
+  lotSelectorBar: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: theme.radii.lg,
+    padding: 12,
+    marginBottom: 12,
+    ...theme.shadows.card,
+  },
+  lotSelectorHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 8,
+  },
+  lotSelectorLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#334155',
+  },
+  lotPillsContainer: {
+    flexDirection: 'row',
+    gap: 8,
+    alignItems: 'center',
+  },
+  lotPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    backgroundColor: '#F1F5F9',
+    borderWidth: 1.5,
+    borderColor: '#CBD5E1',
+  },
+  lotPillActive: {
+    backgroundColor: '#E0F2FE',
+    borderColor: '#0284C7',
+  },
+  lotPillText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#475569',
+  },
+  lotPillTextActive: {
+    color: '#0369A1',
+    fontWeight: '800',
+  },
+  lotPillDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#0284C7',
+    marginLeft: 6,
+  },
+  lotPillAdd: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    backgroundColor: '#F0F9FF',
+    borderWidth: 1.5,
+    borderColor: '#BAE6FD',
+    borderStyle: 'dashed',
+  },
+  lotPillAddText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#0284C7',
+  },
+  lotPillArchive: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  lotPillArchiveText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#64748B',
+  },
+  timeAssistantCard: {
+    backgroundColor: '#F0F9FF',
+    borderWidth: 1,
+    borderColor: '#BAE6FD',
+    borderRadius: 8,
+    padding: 10,
+    marginBottom: 12,
+  },
+  timeAssistantHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginBottom: 8,
+  },
+  timeAssistantTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  timeAssistantTitle: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: '#0369A1',
+  },
+  btnHoraActual: {
+    backgroundColor: '#0284C7',
+    paddingVertical: 4,
+    paddingHorizontal: 10,
+    borderRadius: 6,
+  },
+  btnHoraActualText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  timeInputsRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  timeInputSubCol: {
+    flex: 1,
+  },
+  timeInputSubLabel: {
+    fontSize: 10.5,
+    fontWeight: '600',
+    color: '#0C4A6E',
+    marginBottom: 3,
+  },
+  textInputSm: {
+    height: 34,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#BAE6FD',
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    fontSize: 12,
+    color: '#0F172A',
+  },
+  textInputSmBold: {
+    height: 34,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1.5,
+    borderColor: '#0284C7',
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#0369A1',
+  },
+  timeFeedbackText: {
+    fontSize: 11,
+    color: '#0369A1',
+    fontWeight: '600',
+    marginTop: 6,
+  },
+  refBadge: {
+    backgroundColor: '#FEF3C7',
+    borderWidth: 1,
+    borderColor: '#F59E0B',
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
+  refBadgeText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#B45309',
+  },
+  emptyUserLotsCard: {
+    backgroundColor: '#F0F9FF',
+    borderWidth: 1.5,
+    borderColor: '#BAE6FD',
+    borderRadius: 12,
+    padding: 14,
+    marginBottom: 14,
+  },
+  emptyUserLotsHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 4,
+  },
+  emptyUserLotsTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#0369A1',
+  },
+  emptyUserLotsText: {
+    fontSize: 12,
+    color: '#0C4A6E',
+    lineHeight: 17,
+    marginBottom: 10,
+  },
+  emptyUserLotsActions: {
+    flexDirection: 'row',
+    gap: 8,
+    flexWrap: 'wrap',
+  },
+  btnCrearPrimerLote: {
+    backgroundColor: '#0284C7',
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: 6,
+  },
+  btnCrearPrimerLoteText: {
+    color: '#FFFFFF',
+    fontWeight: '700',
+    fontSize: 12,
+  },
+  btnExplorarArchivados: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: 6,
+  },
+  btnExplorarArchivadosText: {
+    color: '#334155',
+    fontWeight: '700',
+    fontSize: 12,
+  },
+  soloLecturaBanner: {
+    backgroundColor: '#FEF3C7',
+    borderWidth: 1,
+    borderColor: '#F59E0B',
+    borderRadius: 10,
+    padding: 12,
+    marginBottom: 14,
+  },
+  soloLecturaTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#92400E',
+    marginBottom: 4,
+  },
+  soloLecturaText: {
+    fontSize: 12,
+    color: '#78350F',
+    lineHeight: 17,
   },
 });

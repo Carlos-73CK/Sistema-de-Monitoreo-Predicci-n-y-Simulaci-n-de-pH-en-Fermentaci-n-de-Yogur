@@ -204,17 +204,17 @@ function getParametrosMatriz(tipoSustrato = 'vaca') {
   if (norm.includes('almendra')) {
     return {
       tipoSustrato: 'almendra',
-      phInicial: 6.55,
+      phInicial: 6.10, // Calibrado experimentalmente: pH inicial medido en laboratorio = 6.10
       phFinal: 5.15, // Meseta amortiguada entre pH 5.0 y 5.3 tras 6-7h
       phBufferMesetaMin: 5.0,
       phBufferMesetaMax: 5.3,
       efectoBuffer: true,
       aditivosAmortiguadores: 'Carbonato de Calcio (CaCO3) y Fosfato Tricálcico (Ca3(PO4)2)',
       marcaReferencia: "Nature's Heart",
-      brixInicial: 5.2,
-      brixFinal: 4.6,
-      t50BufferMinutos: 180,
-      gammaBuffer: 2.2,
+      brixInicial: 10.0,
+      brixFinal: 5.3,
+      t50BufferMinutos: 195,
+      gammaBuffer: 2.8,
       alcanzaCorte450: false,
     };
   }
@@ -222,12 +222,36 @@ function getParametrosMatriz(tipoSustrato = 'vaca') {
   if (norm.includes('avena')) {
     return {
       tipoSustrato: 'avena',
-      phInicial: 6.40,
-      phFinal: 4.50,
+      phInicial: 7.40, // Calibrado experimentalmente: pH inicial de bebida de avena = 7.40
+      phFinal: 5.30, // Se estabiliza entre 5.3 y 5.5 tras 6 horas sin alcanzar 4.50
+      phBufferMesetaMin: 5.3,
+      phBufferMesetaMax: 5.5,
+      efectoBuffer: true,
+      aditivosAmortiguadores: 'Matriz coloidal y beta-glucanos solubles de avena',
+      marcaReferencia: 'Bebida de avena comercial',
+      brixInicial: 10.8,
+      brixFinal: 10.4,
+      t50BufferMinutos: 105,
+      gammaBuffer: 1.3,
+      alcanzaCorte450: false,
+    };
+  }
+
+  if (norm.includes('soya') || norm.includes('soja')) {
+    return {
+      tipoSustrato: 'soya',
+      phInicial: 6.30, // Calibrado experimentalmente: pH inicial de bebida de soya = 6.30
+      phFinal: 4.80, // Desciende a 4.8 - 4.9 tras 400 minutos (~6.67 h)
+      phBufferMesetaMin: 4.75,
+      phBufferMesetaMax: 4.95,
       efectoBuffer: false,
-      brixInicial: 9.8,
-      brixFinal: 5.4,
-      alcanzaCorte450: true,
+      brixInicial: 14.4,
+      brixFinal: 10.5,
+      t50Minutos: 240,
+      gamma: 4.2,
+      alcanzaCorte450: false,
+      aditivosAmortiguadores: null,
+      marcaReferencia: 'Bebida de soya comercial',
     };
   }
 
@@ -338,6 +362,20 @@ function estimarViscosidadBrookfield({
     };
   }
 
+  if (sustrato.includes('soya') || sustrato.includes('soja')) {
+    const viscoSoya = Math.round(265 + (temp <= 42 ? 15 : -15) + (inocPct >= 5 ? 15 : 0));
+    const viscoFinal = Math.max(180, Math.min(320, viscoSoya));
+    return {
+      viscosidadPredichaMpaS: viscoFinal,
+      viscosidad_mpas: viscoFinal,
+      unidad: 'mPa·s',
+      condicionesMedicion: 'rotor 4, 60 rpm',
+      calidadGel: 'GEL VEGETAL DE GLOBULINAS',
+      diagnostico: 'Bebida de soya: Gel vegetal consistente (~250 - 280 mPa·s) estructurado por glicinina y beta-conglicinina.',
+      esMatrizVegetal: true,
+    };
+  }
+
   // Matriz Láctea Bovina (Leche de vaca con inóculo Chivería)
   // Evaluamos superficie calibrada ULEAM con IDW
   const { viscosidadMpaS } = interpolarParametrosCineticos(temp, inocPct);
@@ -411,19 +449,19 @@ function predecirPunto({
   let corteAlcanzado = false;
 
   if (matriz.efectoBuffer) {
-    // 3. EFECTO BUFFER EN BEBIDA DE ALMENDRA (Nature's Heart):
+    // 3. EFECTO BUFFER EN BEBIDA DE ALMENDRA (Nature's Heart) Y BEBIDA DE AVENA:
     // Ecuación de amortiguación química por CaCO3 y Ca3(PO4)2:
     // [H+] libre es capturado impidiendo decaer al corte 4.50.
-    // Estabiliza una meseta entre 5.0 y 5.3 tras 6-7 horas (360-420 min).
-    const t50Buffer = matriz.t50BufferMinutos * cinAzucar.factorT50;
-    const gammaBuffer = matriz.gammaBuffer * cinAzucar.factorVmax;
+    // Estabiliza una meseta tras 6 horas (360 min).
+    const t50Buffer = (matriz.t50BufferMinutos || 180) * cinAzucar.factorT50;
+    const gammaBuffer = (matriz.gammaBuffer || 2.2) * cinAzucar.factorVmax;
 
     // Ecuación Hill amortiguada con asíntota en la meseta química (5.15)
     const denominadorBuffer = 1 + Math.pow(tMin / Math.max(t50Buffer, 1), gammaBuffer);
     phPredicho = matriz.phFinal + (matriz.phInicial - matriz.phFinal) / denominadorBuffer;
 
-    // A partir de 6 horas (360 min) el buffer impone meseta estricta en el rango [5.0, 5.3]
-    if (tMin >= 360) {
+    // A partir de 6 horas (360 min) impone meseta estricta en el rango
+    if (tMin >= 360 && matriz.phBufferMesetaMin !== undefined) {
       phPredicho = Math.max(matriz.phBufferMesetaMin, Math.min(matriz.phBufferMesetaMax, phPredicho));
     }
 
@@ -433,6 +471,16 @@ function predecirPunto({
     // Curva de sólidos solubles (°Brix) amortiguada
     const brixDenom = 1 + Math.pow(tMin / (t50Buffer * 1.2), gammaBuffer * 0.8);
     brixPredicho = matriz.brixFinal + (matriz.brixInicial - matriz.brixFinal) / brixDenom;
+  } else if (matriz.tipoSustrato === 'soya') {
+    const t50Soya = (matriz.t50Minutos || 240) * cinAzucar.factorT50;
+    const gammaSoya = (matriz.gamma || 4.2) * cinAzucar.factorVmax;
+
+    const denominador = 1 + Math.pow(tMin / Math.max(t50Soya, 1), gammaSoya);
+    phPredicho = matriz.phFinal + (matriz.phInicial - matriz.phFinal) / denominador;
+
+    const brixDenom = 1 + Math.pow(tMin / (t50Soya * 1.1), gammaSoya * 0.7);
+    brixPredicho = matriz.brixFinal + (matriz.brixInicial - matriz.brixFinal) / brixDenom;
+    corteAlcanzado = phPredicho <= PH_CRITICO_CORTE;
   } else {
     // Matriz convencional (Vaca, Avena, Chocho, Coco)
     const t50Ajustado = t50Base * cinAzucar.factorT50;
@@ -491,6 +539,7 @@ function predecirTiempoCorte({
   const cinAzucar = modelarCineticaCarbohidrato({ tipoAzucar, ratioGlucosa });
 
   if (matriz.efectoBuffer) {
+    const esAvena = matriz.tipoSustrato === 'avena';
     return {
       tiempoCorteHoras: null,
       tiempoCorteMinutos: null,
@@ -501,8 +550,27 @@ function predecirTiempoCorte({
       tipoSustrato: matriz.tipoSustrato,
       tipoAzucar: cinAzucar.tipoAzucar,
       efectoBuffer: true,
-      diagnosticoCinético: "⚠️ EFECTO BUFFER ACTIVO (Nature's Heart): Las sales inorgánicas (CaCO3 / fosfato tricálcico) amortiguan el medio. El pH no decae a 4.50 y estabiliza una meseta entre pH 5.0 y 5.3 tras 6-7 horas.",
-      alertaBuffer: "No se alcanzará el punto de corte tradicional de pH 4.50 debido a la amortiguación química del carbonato de calcio.",
+      diagnosticoCinético: esAvena
+        ? "⚠️ CINÉTICA DE AVENA: La bebida de avena comercial acidifica gradualmente y estabiliza meseta entre pH 5.3 y 5.5 a las 6 horas, sin alcanzar el corte 4.50 en la ventana experimental."
+        : "⚠️ EFECTO BUFFER ACTIVO (Nature's Heart): Las sales inorgánicas (CaCO3 / fosfato tricálcico) amortiguan el medio. El pH no decae a 4.50 y estabiliza una meseta entre pH 5.0 y 5.3 tras 6-7 horas.",
+      alertaBuffer: esAvena
+        ? "No se alcanzará el punto de corte tradicional de pH 4.50 en la ventana estándar de 6 horas."
+        : "No se alcanzará el punto de corte tradicional de pH 4.50 debido a la amortiguación química del carbonato de calcio.",
+    };
+  }
+
+  if (matriz.tipoSustrato === 'soya') {
+    return {
+      tiempoCorteHoras: null,
+      tiempoCorteMinutos: null,
+      corteAlcanzable: false,
+      temperaturaC: temp,
+      porcentajeInoculo: resInoc.porcentajeInoculo,
+      masaInoculoG: resInoc.masaInoculoG,
+      tipoSustrato: matriz.tipoSustrato,
+      tipoAzucar: cinAzucar.tipoAzucar,
+      efectoBuffer: false,
+      diagnosticoCinético: "Bebida de soya: Acidificación lenta y continua que alcanza pH 4.80 – 4.90 tras 400 min (~6.7 h). No alcanza corte 4.50 en la ventana estándar.",
     };
   }
 

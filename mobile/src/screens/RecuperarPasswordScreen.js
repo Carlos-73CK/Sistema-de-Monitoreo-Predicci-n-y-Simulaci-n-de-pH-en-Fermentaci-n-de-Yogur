@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -11,12 +11,14 @@ import {
   View,
 } from 'react-native';
 import authService from '../services/authService';
+import { scrollToTop } from '../utils/scrollHelper';
 import FooterBar from '../components/common/FooterBar';
 import ScientificIcon from '../components/common/ScientificIcons';
 import PasswordStrengthBar from '../components/common/PasswordStrengthBar';
 import theme from '../styles/theme';
 
 export default function RecuperarPasswordScreen({ navigation }) {
+  const scrollViewRef = useRef(null);
   const [paso, setPaso] = useState(1); // 1 = Solicitar token, 2 = Restablecer con token
   const [email, setEmail] = useState('');
   const [token, setToken] = useState('');
@@ -29,11 +31,16 @@ export default function RecuperarPasswordScreen({ navigation }) {
   const [successMsg, setSuccessMsg] = useState('');
   const [devTokenSugerido, setDevTokenSugerido] = useState('');
 
+  const mostrarError = (msg) => {
+    setErrorMsg(msg);
+    scrollToTop(scrollViewRef);
+  };
+
   // Paso 1: Solicitar token
   const handleSolicitarToken = async () => {
     const cleanEmail = email.trim();
     if (!cleanEmail) {
-      setErrorMsg('⚠️ Ingrese su correo institucional o nombre de usuario.');
+      mostrarError('⚠️ Ingrese su correo institucional o nombre de usuario.');
       return;
     }
 
@@ -44,6 +51,7 @@ export default function RecuperarPasswordScreen({ navigation }) {
 
       const res = await authService.forgotPassword(cleanEmail);
       setSuccessMsg(res.message || 'Si la cuenta existe, se ha generado el enlace de restablecimiento.');
+      scrollToTop(scrollViewRef);
 
       if (res.data?.dev_token) {
         setDevTokenSugerido(res.data.dev_token);
@@ -54,7 +62,7 @@ export default function RecuperarPasswordScreen({ navigation }) {
     } catch (error) {
       console.warn('[RecuperarPasswordScreen] Error solicitar:', error);
       const serverMsg = error.response?.data?.message;
-      setErrorMsg('⚠️ ' + (serverMsg || 'No se pudo conectar con el servidor.'));
+      mostrarError('⚠️ ' + (serverMsg || 'No se pudo conectar con el servidor.'));
     } finally {
       setCargando(false);
     }
@@ -64,17 +72,17 @@ export default function RecuperarPasswordScreen({ navigation }) {
   const handleRestablecer = async () => {
     const cleanToken = token.trim();
     if (!cleanToken) {
-      setErrorMsg('⚠️ Ingrese el token de recuperación recibido.');
+      mostrarError('⚠️ Ingrese el token de recuperación recibido.');
       return;
     }
 
     if (!password || password.length < 6) {
-      setErrorMsg('⚠️ La nueva contraseña debe tener al menos 6 caracteres.');
+      mostrarError('⚠️ La nueva contraseña debe tener al menos 6 caracteres.');
       return;
     }
 
     if (password !== confirmPassword) {
-      setErrorMsg('⚠️ Las contraseñas no coinciden. Por favor verifíquelas.');
+      mostrarError('⚠️ Las contraseñas no coinciden. Por favor verifíquelas.');
       return;
     }
 
@@ -90,13 +98,14 @@ export default function RecuperarPasswordScreen({ navigation }) {
       });
 
       setSuccessMsg(res.message || '¡Contraseña restablecida exitosamente! Redirigiendo...');
+      scrollToTop(scrollViewRef);
       setTimeout(() => {
         navigation.navigate('Login');
       }, 1500);
     } catch (error) {
       console.warn('[RecuperarPasswordScreen] Error reset:', error);
       const serverMsg = error.response?.data?.message;
-      setErrorMsg('⚠️ ' + (serverMsg || 'No se pudo restablecer la contraseña. El token puede ser inválido o haber expirado.'));
+      mostrarError('⚠️ ' + (serverMsg || 'No se pudo restablecer la contraseña. El token puede ser inválido o haber expirado.'));
     } finally {
       setCargando(false);
     }
@@ -108,6 +117,7 @@ export default function RecuperarPasswordScreen({ navigation }) {
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       <ScrollView
+        ref={scrollViewRef}
         style={styles.scrollView}
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
@@ -169,7 +179,7 @@ export default function RecuperarPasswordScreen({ navigation }) {
                   <Text style={styles.label}>Correo institucional o Usuario</Text>
                   <TextInput
                     style={styles.input}
-                    placeholder="usuario@uleam.edu.ec o stalin.santacruz"
+                    placeholder="usuario@uleam.edu.ec"
                     placeholderTextColor={theme.colors.textMuted}
                     autoCapitalize="none"
                     value={email}

@@ -318,8 +318,8 @@ async function autenticarUsuario({ identificador, email, username, password }) {
   // 4. Comparar hash de contraseña
   const passwordValido = await bcrypt.compare(passToUse, usuario.contrasena || usuario.password_hash);
   if (!passwordValido) {
-    // Registrar intento fallido
-    const resultadoFallo = registrarIntentoFallido(usuario.id, usuario.correo || usuario.email);
+    // Registrar intento fallido (persistido en SQLite y Neon)
+    const resultadoFallo = await registrarIntentoFallido(usuario.id, usuario.correo || usuario.email);
     if (resultadoFallo && resultadoFallo.intentos_fallidos >= 5) {
       const error = new Error('Ha superado el límite de 5 intentos fallidos. Su cuenta ha sido bloqueada temporalmente por 15 minutos.');
       error.statusCode = 429;
@@ -330,7 +330,7 @@ async function autenticarUsuario({ identificador, email, username, password }) {
   }
 
   // 5. Restablecer contador de intentos fallidos tras login exitoso
-  resetearIntentosFallidos(usuario.id, usuario.correo || usuario.email);
+  await resetearIntentosFallidos(usuario.id, usuario.correo || usuario.email);
 
   // 6. Firmar token JWT
   const payload = {
@@ -372,7 +372,7 @@ async function solicitarRecuperacionPassword(emailOIdentificador) {
       const token = crypto.randomBytes(32).toString('hex');
       // Expira en 1 hora
       const expira = new Date(Date.now() + 60 * 60 * 1000).toISOString();
-      await guardarResetToken(usuario.id, token, expira);
+      await guardarResetToken(usuario.id, token, expira, usuario.correo || usuario.email);
       devToken = token;
     }
   }
@@ -438,7 +438,7 @@ async function restablecerPasswordConToken({ token, password, confirmPassword })
   const hashedPassword = await bcrypt.hash(password, saltRounds);
 
   // Actualizar contraseña e invalidar token inmediatamente
-  await actualizarPassword(usuario.id, hashedPassword);
+  await actualizarPassword(usuario.id, hashedPassword, usuario.correo || usuario.email);
 
   return {
     success: true,

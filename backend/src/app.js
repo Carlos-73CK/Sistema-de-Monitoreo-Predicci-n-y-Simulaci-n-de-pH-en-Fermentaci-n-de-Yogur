@@ -11,6 +11,9 @@ const { registerRoutes } = require('./routes');
 
 const app = express();
 
+// Confiar en el primer proxy inverso (Vercel Edge / Nginx / Render) para express-rate-limit y req.ip
+app.set('trust proxy', 1);
+
 // Middlewares globales de parsing y seguridad
 app.use(cors());
 app.use(express.json());
@@ -22,11 +25,12 @@ const publicDir = fs.existsSync(path.resolve(__dirname, 'public', 'index.html'))
   ? path.resolve(__dirname, 'public')
   : path.resolve(__dirname, '../../mobile/dist');
 
-app.use(express.static(publicDir));
+if (fs.existsSync(publicDir)) {
+  app.use(express.static(publicDir));
+}
 
 /**
  * Controlador de verificación de salud del sistema.
- * En modo prototipo local, SQLite es el motor de persistencia activo autónomo.
  */
 const healthCheckHandler = async (req, res) => {
   let sqliteStatus = 'connected';
@@ -50,14 +54,15 @@ const healthCheckHandler = async (req, res) => {
   return res.status(200).json({
     status: 'ok',
     service: 'PrediYogur Platform',
-    mode: 'local_prototype_autonomous',
+    environment: process.env.NODE_ENV || 'development',
+    platform: process.env.VERCEL ? 'vercel_serverless' : 'node_server',
     frontend: 'React Native Universal Web (modular)',
     documentation: 'GET /api/docs (Swagger UI)',
     databases: {
       sqlite_local: sqliteStatus,
       postgresql: pgStatus,
     },
-    ai_engine: 'calibrado_r2_0.9774',
+    ai_engine: 'calibrado_r2_0.9782',
     timestamp: new Date().toISOString(),
   });
 };

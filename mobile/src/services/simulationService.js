@@ -122,18 +122,26 @@ export const simulationService = {
   /**
    * Genera la simulación predictiva de pH, tiempo de corte, refracción y viscosidad esperada
    */
-  simularAcidificacion: ({
-    tipoSustrato = 'vaca',
-    tipoAzucar = 'lactosa',
-    ratioGlucosa = 0.5,
-    porcentajeInoculo,
-    masaInoculoG,
-    temperaturaC = 42,
-    volumenMl = 250,
-    masaSolucionG,
-  }) => {
+  simularAcidificacion: (params = {}) => {
+    const {
+      tipoSustrato = 'vaca',
+      tipoAzucar = 'lactosa',
+      ratioGlucosa = 0.5,
+      porcentajeInoculo,
+      masaInoculoG,
+      temperaturaC = 42,
+      volumenMl = 250,
+      masaSolucionG,
+      azucar1 = 'sacarosa',
+      azucar2 = 'glucosa',
+      proporcion1,
+      proporcionMezcla,
+      cantidadAzucarG = 0,
+      azucarPersonalizado = '',
+    } = params || {};
     const sol = Number(masaSolucionG !== undefined ? masaSolucionG : (volumenMl !== undefined ? volumenMl : 250)) || 250;
     const temp = Number(temperaturaC) || 42;
+    const sugarG = Math.max(0, Number(String(cantidadAzucarG ?? 0).replace(',', '.')) || 0);
 
     // 1. INÓCULO PORCENTUAL Y MASA DINÁMICA
     let pct;
@@ -151,6 +159,9 @@ export const simulationService = {
 
     const sustratoNorm = String(tipoSustrato).toLowerCase();
     const azucarNorm = String(tipoAzucar).toLowerCase();
+    const azucarEtiqueta = azucarPersonalizado && String(azucarPersonalizado).trim()
+      ? String(azucarPersonalizado).trim()
+      : tipoAzucar;
 
     // 2. Parámetros basales y EFECTO BUFFER
     let phInicial = 6.25;
@@ -180,29 +191,68 @@ export const simulationService = {
       phInicial = 6.35;
       brixInicial = 8.8;
       brixFinalEsperado = 5.5;
+    } else if (sustratoNorm.includes('soya') || sustratoNorm.includes('soja')) {
+      phInicial = 6.30;
+      brixInicial = 9.6;
+      brixFinalEsperado = 5.6;
+    }
+
+    // Ajuste por adición manual de azúcar en gramos (e.g. 2.1 g / 250 mL = +0.84 °Brix)
+    if (sugarG > 0) {
+      const extraBrix = (sugarG / Math.max(sol, 1)) * 100;
+      brixInicial = Number((brixInicial + extraBrix).toFixed(1));
+      brixFinalEsperado = Number((brixFinalEsperado + extraBrix * 0.45).toFixed(1));
     }
 
     // 3. MODELADO DE MEZCLAS DE AZÚCARES
     let modAzucar = 1.0;
     let factorVmax = 1.0;
     let diagnosticoAzucar = 'Fuente estándar de lactosa disacárida nativa.';
-    const rGlu = Math.max(0.0, Math.min(1.0, Number(ratioGlucosa !== undefined ? ratioGlucosa : 0.5)));
+    let rGlu = 0;
+    let az1 = 'lactosa';
+    let az2 = 'glucosa';
+    let pct1 = 100;
+    let pct2 = 0;
 
-    if (azucarNorm === 'mezcla_sacarosa_glucosa' || azucarNorm === 'mezcla') {
-      const rSac = 1.0 - rGlu;
-      // Fracción de glucosa directamente disponible para glucólisis homoláctica (sin retardo hidrolítico)
-      // Fracción de sacarosa requiere hidrólisis enzimática invertasa previa
-      modAzucar = Number((1.08 - 0.16 * rGlu).toFixed(4));
-      factorVmax = Number((0.97 + 0.13 * rGlu).toFixed(4));
-      diagnosticoAzucar = `Mezcla carbohidratos [${(rGlu * 100).toFixed(0)}% Glucosa / ${(rSac * 100).toFixed(0)}% Sacarosa]: Hexosas libres aceleran el arranque glucolítico homoláctico y elevan Vmax.`;
-    } else if (azucarNorm === 'glucosa') {
+    if (azucarNorm === 'mezcla_sacarosa_glucosa' || azucarNorm === 'mezcla' || azucarNorm.startsWith('mezcla_')) {
+      az1 = params.azucar1 || 'sacarosa';
+      az2 = params.azucar2 || 'glucosa';
+      pct1 = params.proporcion1 !== undefined
+        ? Number(params.proporcion1)
+        : (params.proporcionMezcla !== undefined ? Number(params.proporcionMezcla) : 50);
+      pct1 = Math.max(0, Math.min(100, Number.isFinite(pct1) ? pct1 : 50));
+      pct2 = Number((100 - pct1).toFixed(1));
+      const f1 = pct1 / 100;
+      const f2 = pct2 / 100;
+      rGlu = f2;
+
+      const factorPorTipo = (tipo) => {
+        const t = String(tipo).toLowerCase();
+        if (t === 'glucosa' || t === 'fructosa') return { mod: 0.95, vmax: 1.08 };
+        if (t === 'sacarosa') return { mod: 1.02, vmax: 0.98 };
+        if (t === 'lactosa') return { mod: 1.00, vmax: 1.00 };
+        return { mod: 1.00, vmax: 1.00 };
+      };
+
+      const ft1 = factorPorTipo(az1);
+      const ft2 = factorPorTipo(az2);
+      modAzucar = Number((f1 * ft1.mod + f2 * ft2.mod).toFixed(4));
+      factorVmax = Number((f1 * ft1.vmax + f2 * ft2.vmax).toFixed(4));
+      diagnosticoAzucar = `Mezcla dual manual [${pct1}% ${az1.toUpperCase()} / ${pct2}% ${az2.toUpperCase()}]${sugarG > 0 ? ` (${sugarG} g añadidos)` : ''}: Ponderación estequiométrica de asimilación e hidrólisis.`;
+    } else if (azucarNorm === 'glucosa' || azucarNorm === 'fructosa') {
       modAzucar = 0.95;
       factorVmax = 1.08;
-      diagnosticoAzucar = 'Glucosa libre 100%: Asimilación homoláctica directa sin retardo hidrolítico disacárido.';
+      diagnosticoAzucar = `${azucarNorm.toUpperCase()}${sugarG > 0 ? ` (${sugarG} g)` : ' libre 100%'}: Asimilación homoláctica directa sin retardo hidrolítico disacárido.`;
     } else if (azucarNorm === 'sacarosa') {
       modAzucar = 1.02;
       factorVmax = 0.98;
-      diagnosticoAzucar = 'Sacarosa pura: Requiere hidrólisis invertasa previa, prolongando ligeramente la fase de latencia.';
+      diagnosticoAzucar = `Sacarosa${sugarG > 0 ? ` (${sugarG} g)` : ' pura'}: Requiere hidrólisis invertasa previa, prolongando ligeramente la fase de latencia.`;
+    } else if (azucarNorm !== 'lactosa') {
+      modAzucar = 1.01;
+      factorVmax = 1.00;
+      diagnosticoAzucar = `Carbohidrato personalizado (${azucarEtiqueta})${sugarG > 0 ? ` · ${sugarG} g añadidos` : ''}.`;
+    } else if (sugarG > 0) {
+      diagnosticoAzucar = `Lactosa (${sugarG} g añadidos manualmente en ${sol} mL).`;
     }
 
     // 4. Modelo cinético de tiempo de corte (horas) interpolado
@@ -283,7 +333,7 @@ export const simulationService = {
           (phInicial - (phInicial - PH_CORTE) * Math.pow(fraccion, 1.8 * factorVmax)).toFixed(2)
         );
         brixCurva = Number(
-          (brixInicial - (brixInicial - 5.5) * Math.pow(fraccion, 2.0)).toFixed(1)
+          (brixInicial - (brixInicial - brixFinalEsperado) * Math.pow(fraccion, 2.0)).toFixed(1)
         );
         estadoPunto = min >= tRefMin ? 'Corte Alcanzado' : 'En Fermentación';
       }
@@ -305,7 +355,12 @@ export const simulationService = {
 
     return {
       tipoSustrato,
-      tipoAzucar,
+      tipoAzucar: azucarEtiqueta,
+      cantidadAzucarG: sugarG,
+      azucar1: az1,
+      azucar2: az2,
+      proporcion1: pct1,
+      proporcion2: pct2,
       ratioGlucosa: rGlu,
       masaInoculoG: masa,
       masaSolucionG: sol,
@@ -318,6 +373,8 @@ export const simulationService = {
       efectoBuffer,
       tiempoEstimadoHoras: tiempoCorteFinalHoras,
       tiempoEstimadoCorteMinutos: tiempoCorteMinutos,
+      tiempoCorteHoras: tiempoCorteFinalHoras,
+      tiempoCorteMinutos: tiempoCorteMinutos,
       viscosidadEstimadaMpaS: viscosidadEstimada,
       diagnosticoReologico,
       diagnosticoAzucar,

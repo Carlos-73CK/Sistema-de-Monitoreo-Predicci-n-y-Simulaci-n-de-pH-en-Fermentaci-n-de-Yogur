@@ -215,7 +215,7 @@ function recalibrarDinamica(body) {
  * Incorpora un lote completado para aprendizaje continuo (Feedback Loop)
  * @param {Object} body
  */
-function registrarLoteFeedback(body) {
+function registrarLoteFeedback(body, usuarioAuth = null) {
   const validacion = validarLoteFeedback(body);
   if (!validacion.esValido) {
     const error = new Error('Datos del lote experimental inválidos.');
@@ -226,7 +226,7 @@ function registrarLoteFeedback(body) {
   }
 
   const loteSaneado = validacion.loteSaneado || validacion.metadata;
-  const guardados = insertarMuestrasFeedback(validacion.lecturasSaneadas || loteSaneado);
+  const guardados = insertarMuestrasFeedback(validacion.lecturasSaneadas || loteSaneado, usuarioAuth);
   const metricasActualizadas = evaluarMetricasModelo();
   const conteoActual = contarFeedback();
 

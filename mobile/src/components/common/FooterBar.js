@@ -1,10 +1,12 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   Pressable,
   Linking,
+  Modal,
+  ScrollView,
 } from 'react-native';
 
 /**
@@ -13,6 +15,8 @@ import {
  * Ancho completo (100% estirado de izquierda a derecha), diseño horizontal en 3 columnas.
  */
 export default function FooterBar() {
+  const [mostrarGuia, setMostrarGuia] = useState(false);
+
   const handleOpenLink = (url) => {
     Linking.openURL(url).catch(() => {});
   };
@@ -121,20 +125,15 @@ export default function FooterBar() {
             <Pressable
               style={[styles.socialButton, styles.fbBg]}
               onPress={() => handleOpenLink('https://www.facebook.com/UleamEcuador/')}
+              accessibilityLabel="Facebook ULEAM"
             >
               <Text style={styles.socialButtonText}>f</Text>
             </Pressable>
 
             <Pressable
-              style={[styles.socialButton, styles.twBg]}
-              onPress={() => handleOpenLink('https://twitter.com/UleamEcuador')}
-            >
-              <Text style={styles.socialButtonText}>t</Text>
-            </Pressable>
-
-            <Pressable
               style={[styles.socialButton, styles.webBg]}
               onPress={() => handleOpenLink('https://www.uleam.edu.ec')}
+              accessibilityLabel="Sitio Web Institucional ULEAM"
             >
               <Text style={styles.socialButtonText}>🌐</Text>
             </Pressable>
@@ -149,11 +148,121 @@ export default function FooterBar() {
           <Text style={styles.copyrightText}>
             Copyright © 2026, Todos los derechos reservados <Text style={styles.copyrightHighlight}>Uleam</Text> | Plataforma implementada por el Equipo de Titulación & Cátedra de Alimentos
           </Text>
-          <View style={styles.helpButton}>
+          <Pressable
+            style={styles.helpButton}
+            onPress={() => setMostrarGuia(true)}
+            accessibilityLabel="Guía y funcionamiento del sistema PrediYogur"
+          >
             <Text style={styles.helpButtonText}>?</Text>
-          </View>
+          </Pressable>
         </View>
       </View>
+
+      {/* MODAL DE AYUDA Y GUÍA DE FUNCIONAMIENTO PREDIYOGUR */}
+      <Modal
+        visible={mostrarGuia}
+        transparent={true}
+        animationType="fade"
+        onRequestClose={() => setMostrarGuia(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <View style={styles.modalTitleBlock}>
+                <View style={styles.modalIconBadge}>
+                  <Text style={styles.modalIconText}>📖</Text>
+                </View>
+                <View>
+                  <Text style={styles.modalTitle}>Guía de Funcionamiento</Text>
+                  <Text style={styles.modalSubtitle}>PrediYogur · Cátedra ULEAM Alimentos</Text>
+                </View>
+              </View>
+              <Pressable
+                style={styles.modalCloseBtn}
+                onPress={() => setMostrarGuia(false)}
+                accessibilityLabel="Cerrar guía"
+              >
+                <Text style={styles.modalCloseText}>✕</Text>
+              </Pressable>
+            </View>
+
+            <ScrollView style={styles.modalBody} showsVerticalScrollIndicator={false}>
+              <View style={styles.guideAlert}>
+                <Text style={styles.guideAlertTitle}>¿Qué es PrediYogur?</Text>
+                <Text style={styles.guideAlertText}>
+                  Es un sistema científico de monitoreo en tiempo real y modelado biofísico no lineal (Modelo Hill) para la fermentación láctica con inóculo Chivería, desarrollado bajo la dirección científica del <Text style={{ fontWeight: '700' }}>Dr. Stalin Santacruz Terán</Text>.
+                </Text>
+              </View>
+
+              <Text style={styles.guideSectionTitle}>🧪 ¿Cómo usar el sistema paso a paso?</Text>
+
+              <View style={styles.stepItem}>
+                <View style={styles.stepNumberBadge}>
+                  <Text style={styles.stepNumberText}>1</Text>
+                </View>
+                <View style={styles.stepContent}>
+                  <Text style={styles.stepTitle}>Iniciar un Nuevo Ensayo</Text>
+                  <Text style={styles.stepDesc}>
+                    Ingresa en el menú a <Text style={styles.stepHighlight}>"Nuevo Ensayo"</Text> para configurar tu matriz (leche de vaca, avena, almendra, soya, etc.), la dosis de inóculo Chivería (ej. 7.5%) y la temperatura del baño termostático (ej. 42.0 °C).
+                  </Text>
+                </View>
+              </View>
+
+              <View style={styles.stepItem}>
+                <View style={styles.stepNumberBadge}>
+                  <Text style={styles.stepNumberText}>2</Text>
+                </View>
+                <View style={styles.stepContent}>
+                  <Text style={styles.stepTitle}>Monitoreo en Vivo & Registro de Datos</Text>
+                  <Text style={styles.stepDesc}>
+                    En <Text style={styles.stepHighlight}>"Monitoreo en Vivo"</Text>, registra las mediciones de pH tomadas con el potenciómetro de laboratorio. Puedes ingresar los minutos transcurridos o pulsar <Text style={styles.stepHighlight}>"🕒 Usar Hora Actual"</Text> para calcular el tiempo automáticamente desde el inicio del lote.
+                  </Text>
+                </View>
+              </View>
+
+              <View style={styles.stepItem}>
+                <View style={styles.stepNumberBadge}>
+                  <Text style={styles.stepNumberText}>3</Text>
+                </View>
+                <View style={styles.stepContent}>
+                  <Text style={styles.stepTitle}>Predicción Cinética por IA (Modelo Hill)</Text>
+                  <Text style={styles.stepDesc}>
+                    Con cada lectura ingresada, el modelo recalibra dinámicamente la trayectoria de acidificación y proyecta con precisión de minutos el momento exacto en que alcanzará el corte crítico de <Text style={styles.stepHighlight}>pH 4.50</Text>.
+                  </Text>
+                </View>
+              </View>
+
+              <View style={styles.stepItem}>
+                <View style={styles.stepNumberBadge}>
+                  <Text style={styles.stepNumberText}>4</Text>
+                </View>
+                <View style={styles.stepContent}>
+                  <Text style={styles.stepTitle}>Aislamiento de Muestras y Exportación</Text>
+                  <Text style={styles.stepDesc}>
+                    En <Text style={styles.stepHighlight}>"Ensayos Archivados"</Text>, consulta únicamente tus muestras con la pestaña <Text style={styles.stepHighlight}>"Mis Muestras"</Text> o revisa el histórico completo de la cátedra. Puedes exportar la curva y lecturas en formato <Text style={styles.stepHighlight}>CSV, JSON o reporte PDF</Text>.
+                  </Text>
+                </View>
+              </View>
+
+              <View style={styles.advisorFooterBox}>
+                <Text style={styles.advisorFooterTitle}>Cátedra e Investigación</Text>
+                <Text style={styles.advisorFooterText}>
+                  Facultad de Ciencias de la Vida y Tecnologías · Universidad Laica Eloy Alfaro de Manabí (ULEAM).
+                </Text>
+              </View>
+            </ScrollView>
+
+            <View style={styles.modalFooter}>
+              <Pressable
+                style={styles.modalPrimaryBtn}
+                onPress={() => setMostrarGuia(false)}
+              >
+                <Text style={styles.modalPrimaryBtnText}>¡Entendido!</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -394,16 +503,197 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   helpButton: {
-    width: 26,
-    height: 26,
-    borderRadius: 13,
-    backgroundColor: '#EF4444',
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: '#DC2626',
     justifyContent: 'center',
     alignItems: 'center',
+    shadowColor: '#DC2626',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.3,
+    shadowRadius: 4,
+    elevation: 3,
   },
   helpButtonText: {
     color: '#FFFFFF',
     fontWeight: '900',
+    fontSize: 14,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.75)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 16,
+  },
+  modalCard: {
+    width: '100%',
+    maxWidth: 580,
+    maxHeight: '85%',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    overflow: 'hidden',
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.25,
+    shadowRadius: 20,
+    elevation: 10,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 20,
+    paddingVertical: 16,
+    borderBottomWidth: 1,
+    borderBottomColor: '#E2E8F0',
+    backgroundColor: '#F8FAFC',
+  },
+  modalTitleBlock: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  modalIconBadge: {
+    width: 38,
+    height: 38,
+    borderRadius: 8,
+    backgroundColor: '#E0F2FE',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginRight: 12,
+  },
+  modalIconText: {
+    fontSize: 18,
+  },
+  modalTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  modalSubtitle: {
+    fontSize: 12,
+    color: '#64748B',
+    marginTop: 1,
+  },
+  modalCloseBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#F1F5F9',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  modalCloseText: {
+    fontSize: 15,
+    color: '#475569',
+    fontWeight: '700',
+  },
+  modalBody: {
+    padding: 20,
+  },
+  guideAlert: {
+    backgroundColor: '#EFF6FF',
+    borderLeftWidth: 4,
+    borderLeftColor: '#0284C7',
+    borderRadius: 8,
+    padding: 14,
+    marginBottom: 16,
+  },
+  guideAlertTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#0369A1',
+    marginBottom: 4,
+  },
+  guideAlertText: {
+    fontSize: 12,
+    color: '#1E293B',
+    lineHeight: 18,
+  },
+  guideSectionTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#334155',
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+    marginBottom: 12,
+  },
+  stepItem: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    marginBottom: 14,
+  },
+  stepNumberBadge: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: '#0284C7',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginRight: 12,
+    marginTop: 2,
+  },
+  stepNumberText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  stepContent: {
+    flex: 1,
+  },
+  stepTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#0F172A',
+    marginBottom: 2,
+  },
+  stepDesc: {
+    fontSize: 12,
+    color: '#475569',
+    lineHeight: 18,
+  },
+  stepHighlight: {
+    fontWeight: '700',
+    color: '#0284C7',
+  },
+  advisorFooterBox: {
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 8,
+    padding: 12,
+    marginTop: 10,
+    marginBottom: 8,
+  },
+  advisorFooterTitle: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#64748B',
+    textTransform: 'uppercase',
+  },
+  advisorFooterText: {
+    fontSize: 11,
+    color: '#64748B',
+    marginTop: 2,
+  },
+  modalFooter: {
+    paddingHorizontal: 20,
+    paddingVertical: 14,
+    borderTopWidth: 1,
+    borderTopColor: '#E2E8F0',
+    backgroundColor: '#F8FAFC',
+    alignItems: 'flex-end',
+  },
+  modalPrimaryBtn: {
+    backgroundColor: '#0284C7',
+    borderRadius: 8,
+    paddingVertical: 10,
+    paddingHorizontal: 22,
+  },
+  modalPrimaryBtnText: {
+    color: '#FFFFFF',
+    fontWeight: '700',
     fontSize: 13,
   },
 });

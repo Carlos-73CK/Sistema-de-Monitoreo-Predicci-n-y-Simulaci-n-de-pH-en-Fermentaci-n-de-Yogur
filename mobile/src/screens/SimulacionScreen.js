@@ -1,4 +1,4 @@
-import React, { useState, useContext, useEffect } from 'react';
+import React, { useState, useContext, useRef } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -8,6 +8,7 @@ import {
   View,
   ActivityIndicator,
   Alert,
+  Platform,
 } from 'react-native';
 import { AuthContext } from '../context/AuthContext';
 import HeaderBar from '../components/common/HeaderBar';
@@ -18,25 +19,45 @@ import KineticCurveChart from '../components/common/KineticCurveChart';
 import ScientificIcon from '../components/common/ScientificIcons';
 import simulationService from '../services/simulationService';
 import ensayosService from '../services/ensayosService';
+import { scrollToTop } from '../utils/scrollHelper';
 import theme from '../styles/theme';
+
+const parseDecimalInput = (raw) => {
+  if (raw === undefined || raw === null) return NaN;
+  const cleaned = String(raw).trim().replace(',', '.');
+  if (cleaned === '' || cleaned === '.' || cleaned === '-') return NaN;
+  const num = Number(cleaned);
+  return Number.isFinite(num) ? num : NaN;
+};
+
+const sanitizeDecimalTyping = (raw) => {
+  return String(raw || '').replace(',', '.').replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1');
+};
 
 export default function SimulacionScreen({ navigation }) {
   const { user } = useContext(AuthContext);
+  const scrollViewRef = useRef(null);
 
   // Parámetros de Simulación What-If
   const [loteNombre, setLoteNombre] = useState('LOTE-SIM-' + Math.floor(100 + Math.random() * 900));
   const [sustrato, setSustrato] = useState('vaca');
+  const [sustratoPersonalizado, setSustratoPersonalizado] = useState('');
   const [tipoAzucar, setTipoAzucar] = useState('lactosa');
+  const [azucarPersonalizado, setAzucarPersonalizado] = useState('');
+  const [cantidadAzucarG, setCantidadAzucarG] = useState('0');
+  const [azucar1, setAzucar1] = useState('sacarosa');
+  const [azucar2, setAzucar2] = useState('glucosa');
+  const [porcentajeAzucar1, setPorcentajeAzucar1] = useState(50);
+  const [porcentajeAzucar1Texto, setPorcentajeAzucar1Texto] = useState('50');
   const [masaInoculo, setMasaInoculo] = useState('18.75');
   const [porcentajeInoculo, setPorcentajeInoculo] = useState('7.5');
   const [unidadInoculo, setUnidadInoculo] = useState('g');
-  const [proporcionMezcla, setProporcionMezcla] = useState(50);
   const [temperatura, setTemperatura] = useState('42');
   const [volumen, setVolumen] = useState('250');
-  const [superponerOptimo, setSuperponerOptimo] = useState(true);
+  const [superponerOptimo] = useState(true);
 
-  const [cargandoSim, setCargandoSim] = useState(false);
   const [guardandoLote, setGuardandoLote] = useState(false);
+  const [loteCreadoExitoso, setLoteCreadoExitoso] = useState(null);
   const [errorValidacion, setErrorValidacion] = useState(null);
 
   const [resultado, setResultado] = useState(() =>
@@ -46,38 +67,65 @@ export default function SimulacionScreen({ navigation }) {
       masaInoculoG: 18.75,
       temperaturaC: 42,
       volumenMl: 250,
+      cantidadAzucarG: 0,
     })
   );
 
-  const handleSimular = (
+  const handleSimular = ({
     nuevaMasa = masaInoculo,
     nuevaTemp = temperatura,
     nuevoSustrato = sustrato,
+    nuevoSustratoPers = sustratoPersonalizado,
     nuevoAzucar = tipoAzucar,
-    nuevoVol = volumen
-  ) => {
-    const masa = parseFloat(nuevaMasa);
-    const temp = parseFloat(nuevaTemp);
-    const vol = parseFloat(nuevoVol);
+    nuevoAzucarPers = azucarPersonalizado,
+    nuevaCantAzucar = cantidadAzucarG,
+    nuevoVol = volumen,
+    pAz1 = porcentajeAzucar1,
+    az1Param = azucar1,
+    az2Param = azucar2,
+  } = {}) => {
+    const masa = parseDecimalInput(nuevaMasa);
+    const temp = parseDecimalInput(nuevaTemp);
+    const vol = parseDecimalInput(nuevoVol);
+    const azG = parseDecimalInput(nuevaCantAzucar);
 
-    if (isNaN(masa) || masa < 0.5 || masa > 50) {
-      setErrorValidacion('Masa de inóculo inválida. Debe estar entre 0.5 g y 50 g.');
+    if (Number.isNaN(masa) || masa < 0.5 || masa > 500) {
+      setErrorValidacion('Masa de inóculo inválida. Debe estar entre 0.5 g y 500 g.');
       return;
     }
-    if (isNaN(temp) || temp < 20 || temp > 52) {
+    if (Number.isNaN(vol) || vol < 50 || vol > 5000) {
+      setErrorValidacion('El volumen debe estar entre 50 mL y 5000 mL.');
+      return;
+    }
+    const pctResultante = (masa / vol) * 100;
+    if (pctResultante < 0.5 || pctResultante > 15.0) {
+      setErrorValidacion(`La proporción de inóculo resultante (${pctResultante.toFixed(2)}%) debe estar entre 0.5% y 15.0% del volumen (${vol} mL).`);
+      return;
+    }
+    if (Number.isNaN(temp) || temp < 20 || temp > 52) {
       setErrorValidacion('Temperatura fuera de rango biológico (20 °C – 52 °C).');
-      return;
-    }
-    if (isNaN(vol) || vol < 50 || vol > 2000) {
-      setErrorValidacion('El volumen debe estar entre 50 mL y 2000 mL.');
       return;
     }
 
     setErrorValidacion(null);
 
+    const sustratoFinal = (nuevoSustrato === 'otro' && String(nuevoSustratoPers || '').trim())
+      ? String(nuevoSustratoPers).trim()
+      : nuevoSustrato;
+
+    const azucarFinal = (nuevoAzucar === 'otro' && String(nuevoAzucarPers || '').trim())
+      ? String(nuevoAzucarPers).trim()
+      : nuevoAzucar;
+
     const res = simulationService.simularAcidificacion({
-      tipoSustrato: nuevoSustrato,
-      tipoAzucar: nuevoAzucar,
+      tipoSustrato: sustratoFinal,
+      tipoAzucar: azucarFinal,
+      azucarPersonalizado: nuevoAzucar === 'otro' ? nuevoAzucarPers : '',
+      cantidadAzucarG: Number.isNaN(azG) ? 0 : azG,
+      azucar1: az1Param,
+      azucar2: az2Param,
+      proporcion1: pAz1,
+      proporcionMezcla: pAz1,
       masaInoculoG: masa,
       temperaturaC: temp,
       volumenMl: vol,
@@ -87,103 +135,280 @@ export default function SimulacionScreen({ navigation }) {
 
   const cambiarSustrato = (tipo) => {
     setSustrato(tipo);
-    const azucarSugerido = tipo === 'vaca' ? 'lactosa' : 'sacarosa';
+    const azucarSugerido = tipo === 'vaca' ? 'lactosa' : (tipoAzucar === 'lactosa' ? 'sacarosa' : tipoAzucar);
     setTipoAzucar(azucarSugerido);
-    handleSimular(masaInoculo, temperatura, tipo, azucarSugerido, volumen);
+    handleSimular({ nuevoSustrato: tipo, nuevoAzucar: azucarSugerido });
   };
 
   const cambiarAzucar = (azucar) => {
     setTipoAzucar(azucar);
-    handleSimular(masaInoculo, temperatura, sustrato, azucar, volumen);
+    handleSimular({ nuevoAzucar: azucar });
+  };
+
+  const cambiarAzucar1 = (nuevoAz1) => {
+    setAzucar1(nuevoAz1);
+    handleSimular({ az1Param: nuevoAz1 });
+  };
+
+  const cambiarAzucar2 = (nuevoAz2) => {
+    setAzucar2(nuevoAz2);
+    handleSimular({ az2Param: nuevoAz2 });
+  };
+
+  const ajustarPorcentajeAzucar1 = (delta) => {
+    const nuevo = Math.max(1, Math.min(99, Math.round((porcentajeAzucar1 + delta) * 10) / 10));
+    setPorcentajeAzucar1(nuevo);
+    setPorcentajeAzucar1Texto(String(nuevo));
+    handleSimular({ pAz1: nuevo });
+  };
+
+  const onChangePorcentajeAzucar1Texto = (raw) => {
+    const clean = sanitizeDecimalTyping(raw);
+    setPorcentajeAzucar1Texto(clean);
+    const num = parseDecimalInput(clean);
+    if (!Number.isNaN(num) && num >= 1 && num <= 99) {
+      setPorcentajeAzucar1(num);
+      handleSimular({ pAz1: num });
+    }
+  };
+
+  const setearPorcentajeAzucar1Directo = (val) => {
+    const num = Math.max(1, Math.min(99, Number(val) || 50));
+    setPorcentajeAzucar1(num);
+    setPorcentajeAzucar1Texto(String(num));
+    handleSimular({ pAz1: num });
+  };
+
+  const onChangePorcentajeInoculoTexto = (raw) => {
+    const clean = sanitizeDecimalTyping(raw);
+    setPorcentajeInoculo(clean);
+    const pct = parseDecimalInput(clean);
+    const vol = parseDecimalInput(volumen) || 250;
+    if (!Number.isNaN(pct) && pct > 0) {
+      const nuevaMasaStr = String(Number(((pct / 100) * vol).toFixed(2)));
+      setMasaInoculo(nuevaMasaStr);
+      handleSimular({ nuevaMasa: nuevaMasaStr });
+    }
+  };
+
+  const onChangeMasaInoculoTexto = (raw) => {
+    const clean = sanitizeDecimalTyping(raw);
+    setMasaInoculo(clean);
+    const masa = parseDecimalInput(clean);
+    const vol = parseDecimalInput(volumen) || 250;
+    if (!Number.isNaN(masa) && masa > 0) {
+      const nuevoPctStr = String(Number(((masa / vol) * 100).toFixed(2)));
+      setPorcentajeInoculo(nuevoPctStr);
+      handleSimular({ nuevaMasa: clean });
+    }
+  };
+
+  const onChangeCantidadAzucarTexto = (raw) => {
+    const clean = sanitizeDecimalTyping(raw);
+    setCantidadAzucarG(clean);
+    const azG = parseDecimalInput(clean);
+    if (!Number.isNaN(azG) && azG >= 0) {
+      handleSimular({ nuevaCantAzucar: clean });
+    } else if (clean === '') {
+      handleSimular({ nuevaCantAzucar: '0' });
+    }
+  };
+
+  const ajustarCantidadAzucarG = (delta) => {
+    const actual = parseDecimalInput(cantidadAzucarG);
+    const base = Number.isNaN(actual) ? 0 : actual;
+    const nuevo = Math.max(0, Math.min(250, Math.round((base + delta) * 10) / 10));
+    const nuevoStr = String(nuevo);
+    setCantidadAzucarG(nuevoStr);
+    handleSimular({ nuevaCantAzucar: nuevoStr });
   };
 
   const actualizarPorcentaje = (valor) => {
-    const pct = Math.max(0.5, Math.min(20, Math.round(Number(valor) * 10) / 10));
-    const masa = Math.round(((pct / 100) * (parseFloat(volumen) || 250)) * 100) / 100;
+    const pct = Math.max(0.5, Math.min(15, Math.round(Number(valor) * 10) / 10));
+    const vol = parseDecimalInput(volumen) || 250;
+    const masa = Math.round(((pct / 100) * vol) * 100) / 100;
     setPorcentajeInoculo(String(pct));
     setMasaInoculo(String(masa));
-    handleSimular(masa, temperatura, sustrato, tipoAzucar, volumen);
+    handleSimular({ nuevaMasa: String(masa) });
   };
 
   const aplicarPresets = (masaPreset, tempPreset) => {
     setErrorValidacion(null);
+    const vol = parseDecimalInput(volumen) || 250;
     setMasaInoculo(String(masaPreset));
-    setPorcentajeInoculo(String(((masaPreset / (parseFloat(volumen) || 250)) * 100).toFixed(1)));
+    setPorcentajeInoculo(String(((masaPreset / vol) * 100).toFixed(1)));
     setTemperatura(String(tempPreset));
-    handleSimular(masaPreset, tempPreset, sustrato, tipoAzucar, volumen);
+    handleSimular({ nuevaMasa: String(masaPreset), nuevaTemp: String(tempPreset) });
   };
 
-  const ajustarMasa = (delta) => {
-    actualizarPorcentaje((parseFloat(porcentajeInoculo) || 7.5) + delta);
+  const ajustarMasaG = (deltaG) => {
+    const actualG = parseDecimalInput(masaInoculo);
+    const base = Number.isNaN(actualG) ? 18.75 : actualG;
+    const nuevaMasa = Math.max(0.5, Math.min(375, Math.round((base + deltaG) * 100) / 100));
+    const vol = parseDecimalInput(volumen) || 250;
+    const nuevoPct = Math.round(((nuevaMasa / vol) * 100) * 100) / 100;
+    setMasaInoculo(String(nuevaMasa));
+    setPorcentajeInoculo(String(nuevoPct));
+    handleSimular({ nuevaMasa: String(nuevaMasa) });
+  };
+
+  const ajustarMasaPct = (deltaPct) => {
+    const actualPct = parseDecimalInput(porcentajeInoculo);
+    actualizarPorcentaje((Number.isNaN(actualPct) ? 7.5 : actualPct) + deltaPct);
+  };
+
+  const onChangeTemperaturaTexto = (raw) => {
+    const clean = sanitizeDecimalTyping(raw);
+    setTemperatura(clean);
+    const t = parseDecimalInput(clean);
+    if (!Number.isNaN(t)) {
+      handleSimular({ nuevaTemp: clean });
+    }
+  };
+
+  const onChangeVolumenTexto = (raw) => {
+    const clean = sanitizeDecimalTyping(raw);
+    setVolumen(clean);
+    const vol = parseDecimalInput(clean);
+    const pct = parseDecimalInput(porcentajeInoculo);
+    if (!Number.isNaN(vol) && vol >= 50) {
+      if (!Number.isNaN(pct) && pct > 0) {
+        const nuevaMasa = String(Number(((pct / 100) * vol).toFixed(2)));
+        setMasaInoculo(nuevaMasa);
+        handleSimular({ nuevoVol: clean, nuevaMasa });
+      } else {
+        handleSimular({ nuevoVol: clean });
+      }
+    }
   };
 
   const ajustarTemp = (delta) => {
-    const actual = parseFloat(temperatura) || 42;
-    const nuevo = Math.max(20, Math.min(52, Math.round((actual + delta) * 10) / 10));
+    const actual = parseDecimalInput(temperatura);
+    const nuevo = Math.max(20, Math.min(52, Math.round(((Number.isNaN(actual) ? 42 : actual) + delta) * 10) / 10));
     setTemperatura(String(nuevo));
-    handleSimular(masaInoculo, nuevo, sustrato, tipoAzucar, volumen);
+    handleSimular({ nuevaTemp: String(nuevo) });
+  };
+
+  const ajustarVolumen = (delta) => {
+    const actual = parseDecimalInput(volumen);
+    const nuevo = Math.max(50, Math.min(5000, Math.round((Number.isNaN(actual) ? 250 : actual) + delta)));
+    onChangeVolumenTexto(String(nuevo));
   };
 
   const handleCrearEnsayoDesdeSimulacion = async () => {
     if (!loteNombre.trim()) {
+      setErrorValidacion('Por favor ingrese un código o nombre para el ensayo.');
       Alert.alert('Código requerido', 'Por favor ingrese un código o nombre para el ensayo.');
+      return;
+    }
+
+    const masaNum = parseDecimalInput(masaInoculo);
+    const tempNum = parseDecimalInput(temperatura);
+    const volNum = parseDecimalInput(volumen);
+    const azucarGNum = parseDecimalInput(cantidadAzucarG);
+
+    if (Number.isNaN(masaNum) || Number.isNaN(tempNum) || Number.isNaN(volNum)) {
+      setErrorValidacion('Verifique los valores numéricos de inóculo, temperatura y volumen antes de guardar.');
       return;
     }
 
     try {
       setGuardandoLote(true);
-      const masaNum = parseFloat(masaInoculo);
-      const tempNum = parseFloat(temperatura);
-      const volNum = parseFloat(volumen);
+
+      const sustratoFinal = (sustrato === 'otro' && sustratoPersonalizado.trim())
+        ? sustratoPersonalizado.trim()
+        : sustrato;
+
+      let azucarFinal = tipoAzucar;
+      if (tipoAzucar === 'mezcla_sacarosa_glucosa' || tipoAzucar === 'mezcla') {
+        azucarFinal = `mezcla_${azucar1}_${azucar2}`;
+      } else if (tipoAzucar === 'otro' && azucarPersonalizado.trim()) {
+        azucarFinal = azucarPersonalizado.trim();
+      }
 
       const nuevoEnsayo = await ensayosService.crearEnsayo({
         lote_id: loteNombre.trim(),
         investigador: user?.nombre || 'Investigador ULEAM',
         usuario_email: user?.email,
         usuario_id: user?.id,
-        tipo_sustrato: sustrato,
-        tipo_azucar: tipoAzucar,
+        tipo_sustrato: sustratoFinal,
+        tipo_azucar: azucarFinal,
+        cantidad_azucar_g: Number.isNaN(azucarGNum) ? 0 : azucarGNum,
         temperatura_c: tempNum,
         masa_inoculo_g: masaNum,
         volumen_ml: volNum,
       });
 
-      Alert.alert(
-        '¡Ensayo Creado en SQLite!',
-        `El lote "${loteNombre}" se guardó exitosamente. Pasando a la vista de monitoreo en vivo...`,
-        [
-          {
-            text: 'Ir a Monitoreo',
-            onPress: () =>
-              navigation.navigate('Monitoreo', {
-                ensayo: {
-                  id: nuevoEnsayo.id,
-                  codigo: loteNombre.trim(),
-                  loteId: loteNombre.trim(),
-                  tipoSustrato: sustrato,
-                  masaInoculoG: masaNum,
-                  temperaturaObjetivo: tempNum,
-                },
-              }),
-          },
-        ]
-      );
+      const nuevoLoteObj = {
+        id: nuevoEnsayo.id,
+        codigo: loteNombre.trim(),
+        loteId: loteNombre.trim(),
+        lote_id: loteNombre.trim(),
+        usuario_email: user?.email,
+        tipoSustrato: sustratoFinal,
+        tipo_sustrato: sustratoFinal,
+        tipoAzucar: azucarFinal,
+        tipo_azucar: azucarFinal,
+        cantidad_azucar_g: Number.isNaN(azucarGNum) ? 0 : azucarGNum,
+        masaInoculoG: masaNum,
+        masa_inoculo_g: masaNum,
+        temperaturaObjetivo: tempNum,
+        temperatura_c: tempNum,
+        volumenMl: volNum,
+        volumen_ml: volNum,
+        investigador: user?.nombre || 'Investigador ULEAM',
+      };
+
+      setErrorValidacion(null);
+      setLoteCreadoExitoso(nuevoLoteObj);
+      scrollToTop(scrollViewRef);
+
+      if (Platform.OS !== 'web') {
+        Alert.alert(
+          '¡Lote Creado Correctamente!',
+          `El lote "${loteNombre}" se guardó exitosamente bajo tu perfil.`,
+          [
+            {
+              text: 'Ir a Monitoreo',
+              onPress: () =>
+                navigation.navigate('Monitoreo', {
+                  ensayo: nuevoLoteObj,
+                  loteId: nuevoLoteObj.loteId,
+                }),
+            },
+            {
+              text: 'Ver en Archivados',
+              onPress: () =>
+                navigation.navigate('EnsayosArchivados', {
+                  loteCreado: nuevoLoteObj.loteId,
+                }),
+            },
+          ]
+        );
+      }
     } catch (err) {
       console.error('Error al guardar ensayo:', err);
-      Alert.alert('Error', 'No fue posible guardar el ensayo en la base de datos local SQLite.');
+      const serverMsg = err.response?.data?.message || err.message || 'No fue posible guardar el ensayo.';
+      setErrorValidacion(serverMsg);
+      Alert.alert('Error al guardar lote', serverMsg);
     } finally {
       setGuardandoLote(false);
     }
   };
 
-  const pctInoculo = Number(porcentajeInoculo || 0).toFixed(1);
-  const masaCalculada = ((Number(porcentajeInoculo || 0) / 100) * (parseFloat(volumen) || 250)).toFixed(2);
+  const pctNumDisplay = parseDecimalInput(porcentajeInoculo);
+  const pctInoculo = Number.isNaN(pctNumDisplay) ? '0.0' : pctNumDisplay.toFixed(1);
+  const masaNumDisplay = parseDecimalInput(masaInoculo);
+  const masaCalculada = Number.isNaN(masaNumDisplay) ? '0.00' : masaNumDisplay.toFixed(2);
+  const tempNumDisplay = parseDecimalInput(temperatura);
+  const tempEsOptima = !Number.isNaN(tempNumDisplay) && tempNumDisplay >= 41 && tempNumDisplay <= 43;
 
   return (
     <View style={styles.screen}>
       <HeaderBar navigation={navigation} activeTab="Simulacion" />
 
       <ScrollView
+        ref={scrollViewRef}
         style={styles.scrollView}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
@@ -196,6 +421,56 @@ export default function SimulacionScreen({ navigation }) {
             icon="⚡"
             navigation={navigation}
           />
+
+          {/* Banner de Confirmación In-Page cuando el lote se crea exitosamente */}
+          {loteCreadoExitoso && (
+            <View style={styles.successBanner}>
+              <View style={styles.successHeader}>
+                <View style={styles.successBadge}>
+                  <Text style={styles.successBadgeText}>✓ LOTE REGISTRADO</Text>
+                </View>
+                <Text style={styles.successTitle}>¡Lote Creado Correctamente!</Text>
+                <Text style={styles.successText}>
+                  El ensayo <Text style={styles.successBold}>{loteCreadoExitoso.loteId}</Text> ha sido guardado exitosamente bajo el perfil de <Text style={styles.successBold}>{loteCreadoExitoso.investigador}</Text>.
+                </Text>
+              </View>
+              <View style={styles.successActionsRow}>
+                <Pressable
+                  style={styles.btnSuccessPrimary}
+                  onPress={() =>
+                    navigation.navigate('Monitoreo', {
+                      ensayo: loteCreadoExitoso,
+                      loteId: loteCreadoExitoso.loteId,
+                    })
+                  }
+                >
+                  <ScientificIcon name="pulse" size={14} color="#FFFFFF" style={{ marginRight: 6 }} />
+                  <Text style={styles.btnSuccessPrimaryText}>🎯 Ir a Monitoreo en Vivo</Text>
+                </Pressable>
+                <Pressable
+                  style={styles.btnSuccessSecondary}
+                  onPress={() =>
+                    navigation.navigate('EnsayosArchivados', {
+                      loteCreado: loteCreadoExitoso.loteId,
+                    })
+                  }
+                >
+                  <ScientificIcon name="archive" size={14} color="#0369A1" style={{ marginRight: 6 }} />
+                  <Text style={styles.btnSuccessSecondaryText}>📁 Ver Ensayos Archivados</Text>
+                </Pressable>
+                <Pressable
+                  style={styles.btnSuccessTertiary}
+                  onPress={() => {
+                    setLoteCreadoExitoso(null);
+                    setLoteNombre('LOTE-CHV-2026-' + Math.floor(100 + Math.random() * 900));
+                  }}
+                >
+                  <ScientificIcon name="spark" size={14} color="#64748B" style={{ marginRight: 4 }} />
+                  <Text style={styles.btnSuccessTertiaryText}>+ Crear Otro Lote</Text>
+                </Pressable>
+              </View>
+            </View>
+          )}
 
           <View style={styles.mainLayout}>
         {/* COLUMNA 1: FORMULARIO Y CONTROLES */}
@@ -211,7 +486,7 @@ export default function SimulacionScreen({ navigation }) {
                 placeholder="Ej. LOTE-CHV-2026-001"
               />
               <Text style={styles.inputHelper}>
-                Guarda este escenario en SQLite para monitoreo periódico y exportación.
+                Guarda este escenario para monitoreo periódico y exportación.
               </Text>
             </View>
           </View>
@@ -241,35 +516,197 @@ export default function SimulacionScreen({ navigation }) {
               ))}
             </View>
 
-            <Text style={[styles.paramSubLabel, { marginTop: 10 }]}>Fuente de azúcar añadida:</Text>
+            {/* Campo para escribir el tipo de sustrato personalizado si eligió '+ Otro sustrato' */}
+            {sustrato === 'otro' && (
+              <View style={styles.customSubstrateBox}>
+                <Text style={styles.customSubstrateLabel}>Escribe el tipo de sustrato personalizado:</Text>
+                <TextInput
+                  style={styles.customSubstrateInput}
+                  value={sustratoPersonalizado}
+                  onChangeText={(val) => {
+                    setSustratoPersonalizado(val);
+                    handleSimular({ nuevoSustrato: 'otro', nuevoSustratoPers: val });
+                  }}
+                  placeholder="Ej. Chocho, Quinua, Arroz, Amaranto, Alpiste..."
+                  placeholderTextColor="#94A3B8"
+                />
+              </View>
+            )}
+
+            <Text style={[styles.paramSubLabel, { marginTop: 12 }]}>Fuente de azúcar añadida (libre selección):</Text>
             <View style={styles.pillsRow}>
-              {['lactosa', 'sacarosa', 'glucosa', 'mezcla_sacarosa_glucosa'].map((az) => {
-                const deshabilitado = sustrato !== 'vaca' && az === 'lactosa';
+              {[
+                ['lactosa', 'LACTOSA'],
+                ['sacarosa', 'SACAROSA'],
+                ['glucosa', 'GLUCOSA'],
+                ['fructosa', 'FRUCTOSA'],
+                ['mezcla', 'MEZCLA DUAL'],
+                ['otro', '+ OTRO (MANUAL)'],
+              ].map(([az, label]) => {
+                const esActivo = tipoAzucar === az || (az === 'mezcla' && tipoAzucar === 'mezcla_sacarosa_glucosa');
                 return (
                   <Pressable
                     key={az}
-                    disabled={deshabilitado}
                     style={[
                       styles.pill,
-                      tipoAzucar === az && styles.pillActive,
-                      deshabilitado && { opacity: 0.35, backgroundColor: '#E2E8F0' },
+                      esActivo && styles.pillActive,
                     ]}
                     onPress={() => cambiarAzucar(az)}
                   >
-                    <Text style={[styles.pillText, tipoAzucar === az && styles.pillTextActive]}>
-                      {az === 'mezcla_sacarosa_glucosa' ? 'MEZCLA SAC/GLU' : az.toUpperCase()}
+                    <Text style={[styles.pillText, esActivo && styles.pillTextActive]}>
+                      {label}
                     </Text>
                   </Pressable>
                 );
               })}
             </View>
-            {tipoAzucar === 'mezcla_sacarosa_glucosa' && (
-              <View style={styles.mixControl}>
-                <Text style={styles.inputHelper}>Proporción sacarosa / glucosa: {proporcionMezcla}% / {100 - proporcionMezcla}%</Text>
-                <View style={styles.pillsRow}>
-                  {[25, 50, 75].map((ratio) => (
-                    <Pressable key={ratio} style={[styles.pill, proporcionMezcla === ratio && styles.pillActive]} onPress={() => setProporcionMezcla(ratio)}>
-                      <Text style={[styles.pillText, proporcionMezcla === ratio && styles.pillTextActive]}>{ratio}% / {100 - ratio}%</Text>
+
+            {sustrato !== 'vaca' && tipoAzucar === 'lactosa' && (
+              <Text style={styles.bioNoteHint}>
+                ℹ️ Nota: La matriz vegetal no contiene lactosa nativa; se modela como lactosa añadida manualmente.
+              </Text>
+            )}
+
+            {/* Campo manual si eligió '+ Otro (Manual)' en azúcar */}
+            {tipoAzucar === 'otro' && (
+              <View style={styles.customSubstrateBox}>
+                <Text style={styles.customSubstrateLabel}>Escribe el tipo de azúcar o carbohidrato manual:</Text>
+                <TextInput
+                  style={styles.customSubstrateInput}
+                  value={azucarPersonalizado}
+                  onChangeText={(val) => {
+                    setAzucarPersonalizado(val);
+                    handleSimular({ nuevoAzucar: 'otro', nuevoAzucarPers: val });
+                  }}
+                  placeholder="Ej. Panela, Miel de abeja, Maltodextrina, Dextrosa..."
+                  placeholderTextColor="#94A3B8"
+                />
+              </View>
+            )}
+
+            {/* Cantidad Manual de Azúcar Añadida en Gramos (admite decimales como 2.1 g) */}
+            <View style={styles.mixControlCard}>
+              <View style={styles.stepperHeader}>
+                <View style={styles.labelWithIcon}>
+                  <ScientificIcon name="spark" size={13} color="#D97706" style={{ marginRight: 4 }} />
+                  <Text style={styles.stepperLabel}>Cantidad de azúcar añadida (g) — Libre</Text>
+                </View>
+                <Text style={[styles.stepperBadge, { backgroundColor: '#FEF3C7', color: '#B45309' }]}>
+                  {cantidadAzucarG || '0'} g
+                </Text>
+              </View>
+              <View style={styles.stepperBox}>
+                <Pressable style={styles.stepperBtn} onPress={() => ajustarCantidadAzucarG(-0.5)}>
+                  <Text style={styles.stepperBtnText}>−</Text>
+                </Pressable>
+                <TextInput
+                  style={styles.stepperInput}
+                  value={cantidadAzucarG}
+                  onChangeText={onChangeCantidadAzucarTexto}
+                  keyboardType="decimal-pad"
+                  placeholder="Ej. 2.1"
+                  placeholderTextColor="#94A3B8"
+                />
+                <Pressable style={styles.stepperBtn} onPress={() => ajustarCantidadAzucarG(0.5)}>
+                  <Text style={styles.stepperBtnText}>+</Text>
+                </Pressable>
+              </View>
+              <View style={styles.ratiosRow}>
+                {[0, 2.5, 5, 6, 10, 15].map((gVal) => (
+                  <Pressable
+                    key={`azg-${gVal}`}
+                    style={[styles.ratioPill, parseDecimalInput(cantidadAzucarG) === gVal && styles.ratioPillActive]}
+                    onPress={() => {
+                      const s = String(gVal);
+                      setCantidadAzucarG(s);
+                      handleSimular({ nuevaCantAzucar: s });
+                    }}
+                  >
+                    <Text style={[styles.ratioPillText, parseDecimalInput(cantidadAzucarG) === gVal && styles.ratioPillTextActive]}>
+                      {gVal} g
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+              <Text style={styles.stepperHint}>
+                Puedes escribir cualquier valor en gramos (ej. 2.1, 4.5, 6) o dejar 0 g para azúcar basal.
+              </Text>
+            </View>
+
+            {/* Controles para Mezcla Dual Manual de Azúcares */}
+            {(tipoAzucar === 'mezcla' || tipoAzucar === 'mezcla_sacarosa_glucosa') && (
+              <View style={styles.mixControlCard}>
+                <Text style={styles.mixControlTitle}>⚙️ Configuración Manual de Mezcla Dual</Text>
+
+                {/* Selección de Azúcar 1 */}
+                <Text style={styles.mixParamLabel}>Primer tipo de azúcar ({azucar1.toUpperCase()}):</Text>
+                <View style={styles.pillsRowWrap}>
+                  {['sacarosa', 'glucosa', 'fructosa', 'lactosa'].map((az) => (
+                    <Pressable
+                      key={`az1-${az}`}
+                      style={[styles.pillMini, azucar1 === az && styles.pillMiniActive]}
+                      onPress={() => cambiarAzucar1(az)}
+                    >
+                      <Text style={[styles.pillMiniText, azucar1 === az && styles.pillMiniTextActive]}>
+                        {az.toUpperCase()}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+
+                {/* Selección de Azúcar 2 */}
+                <Text style={[styles.mixParamLabel, { marginTop: 8 }]}>Segundo tipo de azúcar ({azucar2.toUpperCase()}):</Text>
+                <View style={styles.pillsRowWrap}>
+                  {['glucosa', 'sacarosa', 'fructosa', 'lactosa'].map((az) => (
+                    <Pressable
+                      key={`az2-${az}`}
+                      style={[styles.pillMini, azucar2 === az && styles.pillMiniActive]}
+                      onPress={() => cambiarAzucar2(az)}
+                    >
+                      <Text style={[styles.pillMiniText, azucar2 === az && styles.pillMiniTextActive]}>
+                        {az.toUpperCase()}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+
+                {/* Ajuste Manual de Porcentajes (con escritura directa decimal) */}
+                <View style={styles.mixPercentageRow}>
+                  <Text style={styles.mixParamLabel}>
+                    Proporción: {porcentajeAzucar1}% {azucar1.toUpperCase()} / {Number((100 - porcentajeAzucar1).toFixed(1))}% {azucar2.toUpperCase()}
+                  </Text>
+                  
+                  <View style={styles.mixStepperRow}>
+                    <Pressable style={styles.mixStepperBtn} onPress={() => ajustarPorcentajeAzucar1(-5)}>
+                      <Text style={styles.mixStepperBtnText}>- 5%</Text>
+                    </Pressable>
+                    <View style={styles.mixPercentBadge}>
+                      <TextInput
+                        style={styles.mixPercentInput}
+                        value={porcentajeAzucar1Texto}
+                        onChangeText={onChangePorcentajeAzucar1Texto}
+                        keyboardType="decimal-pad"
+                        placeholder="50"
+                      />
+                      <Text style={styles.mixPercentBadgeSub}>% {azucar1}</Text>
+                    </View>
+                    <Pressable style={styles.mixStepperBtn} onPress={() => ajustarPorcentajeAzucar1(5)}>
+                      <Text style={styles.mixStepperBtnText}>+ 5%</Text>
+                    </Pressable>
+                  </View>
+                </View>
+
+                {/* Pastillas de Proporciones Rápidas */}
+                <View style={styles.ratiosRow}>
+                  {[25, 40, 50, 60, 75, 80].map((ratio) => (
+                    <Pressable
+                      key={ratio}
+                      style={[styles.ratioPill, porcentajeAzucar1 === ratio && styles.ratioPillActive]}
+                      onPress={() => setearPorcentajeAzucar1Directo(ratio)}
+                    >
+                      <Text style={[styles.ratioPillText, porcentajeAzucar1 === ratio && styles.ratioPillTextActive]}>
+                        {ratio}% / {100 - ratio}%
+                      </Text>
                     </Pressable>
                   ))}
                 </View>
@@ -339,54 +776,77 @@ export default function SimulacionScreen({ navigation }) {
             </View>
           </View>
 
-          {/* Steppers Interactivos (+/- 1) */}
+          {/* Steppers Interactivos (+/-) con Escritura Manual Decimal Libre */}
           <View style={styles.card}>
-            <Text style={styles.sectionTitle}>4. Ajuste Milimétrico de Parámetros</Text>
+            <Text style={styles.sectionTitle}>4. Ajuste Milimétrico y Manual de Parámetros</Text>
 
             <View style={styles.inputsGrid}>
-              {/* Inóculo */}
+              {/* Masa de Inóculo en Gramos (escritura libre 2.1, 6.25, 18.75...) */}
               <View style={styles.inputCol}>
                 <View style={styles.stepperHeader}>
                   <View style={styles.labelWithIcon}>
                     <ScientificIcon name="flask" size={13} color="#0284C7" style={{ marginRight: 4 }} />
-                    <Text style={styles.stepperLabel}>Inóculo (%)</Text>
+                    <Text style={styles.stepperLabel}>Inóculo ({unidadInoculo})</Text>
                   </View>
                   <Text style={styles.stepperBadge}>{pctInoculo}%</Text>
                 </View>
                 <View style={styles.stepperBox}>
-                  <Pressable style={styles.stepperBtn} onPress={() => ajustarMasa(-0.5)}>
+                  <Pressable style={styles.stepperBtn} onPress={() => ajustarMasaG(-0.5)}>
+                    <Text style={styles.stepperBtnText}>−</Text>
+                  </Pressable>
+                  <TextInput
+                    style={styles.stepperInput}
+                    value={masaInoculo}
+                    onChangeText={onChangeMasaInoculoTexto}
+                    keyboardType="decimal-pad"
+                    placeholder="Ej. 2.1"
+                    placeholderTextColor="#94A3B8"
+                  />
+                  <Pressable style={styles.stepperBtn} onPress={() => ajustarMasaG(0.5)}>
+                    <Text style={styles.stepperBtnText}>+</Text>
+                  </Pressable>
+                </View>
+                <Text style={styles.stepperHint}>
+                  Equivale a {pctInoculo}% en {volumen || '250'} {unidadInoculo === 'g' ? 'g' : 'mL'}
+                </Text>
+              </View>
+
+              {/* Inóculo Porcentual (%) también editable libremente */}
+              <View style={styles.inputCol}>
+                <View style={styles.stepperHeader}>
+                  <View style={styles.labelWithIcon}>
+                    <ScientificIcon name="spark" size={13} color="#0284C7" style={{ marginRight: 4 }} />
+                    <Text style={styles.stepperLabel}>Inóculo (%)</Text>
+                  </View>
+                  <Text style={styles.stepperBadge}>{masaCalculada} {unidadInoculo}</Text>
+                </View>
+                <View style={styles.stepperBox}>
+                  <Pressable style={styles.stepperBtn} onPress={() => ajustarMasaPct(-0.5)}>
                     <Text style={styles.stepperBtnText}>−</Text>
                   </Pressable>
                   <TextInput
                     style={styles.stepperInput}
                     value={porcentajeInoculo}
-                    onChangeText={(t) => {
-                      setPorcentajeInoculo(t);
-                      if (!Number.isNaN(Number(t))) actualizarPorcentaje(Number(t));
-                    }}
-                    keyboardType="numeric"
+                    onChangeText={onChangePorcentajeInoculoTexto}
+                    keyboardType="decimal-pad"
+                    placeholder="Ej. 2.1"
+                    placeholderTextColor="#94A3B8"
                   />
-                  <Pressable style={styles.stepperBtn} onPress={() => ajustarMasa(0.5)}>
+                  <Pressable style={styles.stepperBtn} onPress={() => ajustarMasaPct(0.5)}>
                     <Text style={styles.stepperBtnText}>+</Text>
                   </Pressable>
                 </View>
-                <Text style={styles.stepperHint}>{pctInoculo}% = {masaCalculada} {unidadInoculo} en {volumen} {unidadInoculo === 'g' ? 'g' : 'mL'}</Text>
                 <View style={styles.pillsRow}>
                   {[2.5, 5, 7.5].map((pct) => (
-                    <Pressable key={pct} style={[styles.pill, Number(porcentajeInoculo) === pct && styles.pillActive]} onPress={() => actualizarPorcentaje(pct)}>
-                      <Text style={[styles.pillText, Number(porcentajeInoculo) === pct && styles.pillTextActive]}>{pct}%</Text>
-                    </Pressable>
-                  ))}
-                </View>
-                <View style={styles.pillsRow}>
-                  {['g', 'mL'].map((unidad) => (
-                    <Pressable key={unidad} style={[styles.pill, unidadInoculo === unidad && styles.pillActive]} onPress={() => setUnidadInoculo(unidad)}>
-                      <Text style={[styles.pillText, unidadInoculo === unidad && styles.pillTextActive]}>{unidad}</Text>
+                    <Pressable key={pct} style={[styles.pill, parseDecimalInput(porcentajeInoculo) === pct && styles.pillActive]} onPress={() => actualizarPorcentaje(pct)}>
+                      <Text style={[styles.pillText, parseDecimalInput(porcentajeInoculo) === pct && styles.pillTextActive]}>{pct}%</Text>
                     </Pressable>
                   ))}
                 </View>
               </View>
+            </View>
 
+            <View style={[styles.inputsGrid, { marginTop: 12 }]}>
               {/* Temperatura */}
               <View style={styles.inputCol}>
                 <View style={styles.stepperHeader}>
@@ -397,32 +857,65 @@ export default function SimulacionScreen({ navigation }) {
                   <Text
                     style={[
                       styles.stepperBadge,
-                      parseFloat(temperatura) >= 41 && parseFloat(temperatura) <= 43
+                      tempEsOptima
                         ? { backgroundColor: '#DCFCE7', color: '#15803D' }
                         : { backgroundColor: '#FEE2E2', color: '#991B1B' },
                     ]}
                   >
-                    {parseFloat(temperatura) >= 41 && parseFloat(temperatura) <= 43 ? 'Óptima' : 'Alerta'}
+                    {tempEsOptima ? 'Óptima' : 'Alerta'}
                   </Text>
                 </View>
                 <View style={styles.stepperBox}>
-                  <Pressable style={styles.stepperBtn} onPress={() => ajustarTemp(-1)}>
+                  <Pressable style={styles.stepperBtn} onPress={() => ajustarTemp(-0.5)}>
                     <Text style={styles.stepperBtnText}>−</Text>
                   </Pressable>
                   <TextInput
                     style={styles.stepperInput}
                     value={temperatura}
-                    onChangeText={(t) => {
-                      setTemperatura(t);
-                      handleSimular(masaInoculo, t);
-                    }}
-                    keyboardType="numeric"
+                    onChangeText={onChangeTemperaturaTexto}
+                    keyboardType="decimal-pad"
+                    placeholder="42.0"
+                    placeholderTextColor="#94A3B8"
                   />
-                  <Pressable style={styles.stepperBtn} onPress={() => ajustarTemp(1)}>
+                  <Pressable style={styles.stepperBtn} onPress={() => ajustarTemp(0.5)}>
                     <Text style={styles.stepperBtnText}>+</Text>
                   </Pressable>
                 </View>
-                <Text style={styles.stepperHint}>Óptimo: 41.0 °C – 43.0 °C (±1°C)</Text>
+                <Text style={styles.stepperHint}>Óptimo: 41.0 °C – 43.0 °C</Text>
+              </View>
+
+              {/* Volumen / Masa de muestra */}
+              <View style={styles.inputCol}>
+                <View style={styles.stepperHeader}>
+                  <View style={styles.labelWithIcon}>
+                    <ScientificIcon name="archive" size={13} color="#0284C7" style={{ marginRight: 4 }} />
+                    <Text style={styles.stepperLabel}>Volumen ({unidadInoculo === 'g' ? 'g' : 'mL'})</Text>
+                  </View>
+                  <View style={{ flexDirection: 'row', gap: 4 }}>
+                    {['g', 'mL'].map((unidad) => (
+                      <Pressable key={unidad} style={[styles.unitChip, unidadInoculo === unidad && styles.unitChipActive]} onPress={() => setUnidadInoculo(unidad)}>
+                        <Text style={[styles.unitChipText, unidadInoculo === unidad && styles.unitChipTextActive]}>{unidad}</Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                </View>
+                <View style={styles.stepperBox}>
+                  <Pressable style={styles.stepperBtn} onPress={() => ajustarVolumen(-50)}>
+                    <Text style={styles.stepperBtnText}>−</Text>
+                  </Pressable>
+                  <TextInput
+                    style={styles.stepperInput}
+                    value={volumen}
+                    onChangeText={onChangeVolumenTexto}
+                    keyboardType="decimal-pad"
+                    placeholder="250"
+                    placeholderTextColor="#94A3B8"
+                  />
+                  <Pressable style={styles.stepperBtn} onPress={() => ajustarVolumen(50)}>
+                    <Text style={styles.stepperBtnText}>+</Text>
+                  </Pressable>
+                </View>
+                <Text style={styles.stepperHint}>Estándar laboratorio: 250 {unidadInoculo === 'g' ? 'g' : 'mL'}</Text>
               </View>
             </View>
 
@@ -433,7 +926,7 @@ export default function SimulacionScreen({ navigation }) {
               </View>
             )}
 
-            {/* Botón Guardar Ensayo en SQLite */}
+            {/* Botón Guardar Ensayo */}
             <Pressable
               style={[styles.btnGuardarEnsayo, guardandoLote && styles.btnDisabled]}
               onPress={handleCrearEnsayoDesdeSimulacion}
@@ -445,7 +938,7 @@ export default function SimulacionScreen({ navigation }) {
                 <View style={styles.btnRowFlex}>
                   <ScientificIcon name="flask" size={16} color="#FFFFFF" style={{ marginRight: 8 }} />
                   <Text style={styles.btnGuardarEnsayoText}>
-                    Iniciar Lote y Guardar en SQLite
+                    Iniciar Lote y Guardar Ensayo
                   </Text>
                 </View>
               )}
@@ -681,6 +1174,146 @@ const styles = StyleSheet.create({
     color: '#64748B',
   },
   pillTextActive: {
+    color: '#FFFFFF',
+  },
+  customSubstrateBox: {
+    marginTop: 8,
+    backgroundColor: '#F0F9FF',
+    borderWidth: 1.2,
+    borderColor: '#BAE6FD',
+    borderRadius: theme.radii.md,
+    padding: 10,
+  },
+  customSubstrateLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#0369A1',
+    marginBottom: 4,
+  },
+  customSubstrateInput: {
+    height: 38,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#7DD3FC',
+    borderRadius: theme.radii.sm,
+    paddingHorizontal: 10,
+    fontSize: 13,
+    color: '#0F172A',
+  },
+  mixControlCard: {
+    marginTop: 10,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: theme.radii.md,
+    padding: 12,
+  },
+  mixControlTitle: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#0F172A',
+    marginBottom: 6,
+  },
+  mixParamLabel: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#475569',
+    marginBottom: 4,
+  },
+  pillsRowWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginBottom: 4,
+  },
+  pillMini: {
+    paddingVertical: 5,
+    paddingHorizontal: 10,
+    borderRadius: theme.radii.sm,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    backgroundColor: '#FFFFFF',
+  },
+  pillMiniActive: {
+    backgroundColor: '#0284C7',
+    borderColor: '#0284C7',
+  },
+  pillMiniText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#475569',
+  },
+  pillMiniTextActive: {
+    color: '#FFFFFF',
+  },
+  mixPercentageRow: {
+    marginTop: 8,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: '#E2E8F0',
+  },
+  mixStepperRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 4,
+  },
+  mixStepperBtn: {
+    backgroundColor: '#E0F2FE',
+    borderWidth: 1,
+    borderColor: '#BAE6FD',
+    borderRadius: theme.radii.sm,
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+  },
+  mixStepperBtnText: {
+    color: '#0369A1',
+    fontWeight: '800',
+    fontSize: 12,
+  },
+  mixPercentBadge: {
+    flex: 1,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1.5,
+    borderColor: '#0284C7',
+    borderRadius: theme.radii.sm,
+    paddingVertical: 4,
+    alignItems: 'center',
+  },
+  mixPercentBadgeText: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: '#0284C7',
+  },
+  mixPercentBadgeSub: {
+    fontSize: 9.5,
+    color: '#64748B',
+    textTransform: 'uppercase',
+  },
+  ratiosRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 8,
+  },
+  ratioPill: {
+    paddingVertical: 4,
+    paddingHorizontal: 8,
+    borderRadius: 4,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+  },
+  ratioPillActive: {
+    backgroundColor: '#0284C7',
+    borderColor: '#0284C7',
+  },
+  ratioPillText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#64748B',
+  },
+  ratioPillTextActive: {
     color: '#FFFFFF',
   },
   presetsCol: {
@@ -1013,5 +1646,146 @@ const styles = StyleSheet.create({
   tdPh: {
     fontWeight: '700',
     color: '#0284C7',
+  },
+  successBanner: {
+    backgroundColor: '#F0FDF4',
+    borderWidth: 1.5,
+    borderColor: '#10B981',
+    borderRadius: 14,
+    padding: 18,
+    marginBottom: 20,
+    shadowColor: '#10B981',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.15,
+    shadowRadius: 6,
+    elevation: 3,
+  },
+  successHeader: {
+    marginBottom: 12,
+  },
+  successBadge: {
+    alignSelf: 'flex-start',
+    backgroundColor: '#DCFCE7',
+    borderWidth: 1,
+    borderColor: '#86EFAC',
+    borderRadius: 20,
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    marginBottom: 6,
+  },
+  successBadgeText: {
+    color: '#15803D',
+    fontSize: 10.5,
+    fontWeight: '800',
+    letterSpacing: 0.5,
+  },
+  successTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: '#166534',
+    marginBottom: 4,
+  },
+  successText: {
+    fontSize: 12.5,
+    color: '#14532D',
+    lineHeight: 18,
+  },
+  successBold: {
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  successActionsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 6,
+  },
+  btnSuccessPrimary: {
+    backgroundColor: '#059669',
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: 8,
+    shadowColor: '#059669',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.2,
+    shadowRadius: 4,
+    elevation: 2,
+  },
+  btnSuccessPrimaryText: {
+    color: '#FFFFFF',
+    fontWeight: '800',
+    fontSize: 12,
+  },
+  btnSuccessSecondary: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1.5,
+    borderColor: '#CBD5E1',
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: 8,
+  },
+  btnSuccessSecondaryText: {
+    color: '#0369A1',
+    fontWeight: '700',
+    fontSize: 12,
+  },
+  btnSuccessTertiary: {
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+  },
+  btnSuccessTertiaryText: {
+    color: '#64748B',
+    fontWeight: '700',
+    fontSize: 11.5,
+  },
+  bioNoteHint: {
+    fontSize: 11,
+    color: '#64748B',
+    fontStyle: 'italic',
+    marginTop: 6,
+    lineHeight: 15,
+  },
+  mixPercentInput: {
+    width: 62,
+    borderWidth: 1,
+    borderColor: '#7DD3FC',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#0369A1',
+    textAlign: 'center',
+  },
+  unitChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    backgroundColor: '#F8FAFC',
+  },
+  unitChipActive: {
+    borderColor: '#0284C7',
+    backgroundColor: '#E0F2FE',
+  },
+  unitChipText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#475569',
+  },
+  unitChipTextActive: {
+    color: '#0369A1',
   },
 });

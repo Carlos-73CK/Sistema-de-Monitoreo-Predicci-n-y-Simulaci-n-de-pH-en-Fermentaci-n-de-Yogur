@@ -3,16 +3,42 @@ const { validarLecturaFisicoquimica } = require('../validators/fermentationValid
 const { ensayoRepository } = require('../repositories');
 const { ensayosService } = require('../services');
 
-const normalizeTipoSustrato = (tipoSustrato = '') => {
+const normalizeTipoSustrato = (tipoSustrato = '', sustratoPersonalizado = '') => {
   const normalizado = String(tipoSustrato).trim().toLowerCase();
   if (normalizado.includes('almendra')) return 'almendra';
   if (normalizado.includes('avena')) return 'avena';
   if (normalizado.includes('chocho')) return 'chocho';
   if (normalizado.includes('coco')) return 'coco';
-  if (normalizado.includes('soya')) return 'soya';
+  if (normalizado.includes('soya') || normalizado.includes('soja')) return 'soya';
   if (normalizado === 'vaca') return 'vaca';
-  return 'otra';
+  if (sustratoPersonalizado && String(sustratoPersonalizado).trim()) {
+    return String(sustratoPersonalizado).trim();
+  }
+  return String(tipoSustrato || 'otra').trim() || 'otra';
 };
+
+function verificarPropiedadEnsayo(trial, req) {
+  if (!trial) return;
+  const actorEmail = String(req.user?.email || '').trim().toLowerCase();
+  const ownerEmail = String(trial.usuario_email || '').trim().toLowerCase();
+  const esReferencia =
+    Boolean(trial.es_referencia_cientifica) ||
+    String(trial.lote_id || trial.codigo || '').startsWith('LOTE-CHV-00');
+
+  if (esReferencia && actorEmail !== ownerEmail) {
+    const err = new Error('Este lote de referencia ULEAM está protegido en modo solo lectura.');
+    err.statusCode = 403;
+    err.errorCode = 'PRIVACY_FORBIDDEN';
+    throw err;
+  }
+
+  if (actorEmail && ownerEmail && ownerEmail !== 'laboratorio@uleam.edu.ec' && actorEmail !== ownerEmail) {
+    const err = new Error(`Acceso denegado: este lote pertenece a '${ownerEmail}' y solo su autor puede modificarlo.`);
+    err.statusCode = 403;
+    err.errorCode = 'PRIVACY_FORBIDDEN';
+    throw err;
+  }
+}
 
 const mapEnsayo = (ensayo) => ({
   id: ensayo.id,
@@ -180,12 +206,20 @@ const crearEnsayo = async (req, res) => {
   }
 
   try {
+    const existente = await ensayoRepository.buscarPorIdOCodigo(codigoFinal);
+    if (existente) {
+      verificarPropiedadEnsayo(existente, req);
+    }
+
     // 1. Crear en el servicio local (con predicción cinética inicial y registro en SQLite)
     const resultado = ensayosService.crearNuevoEnsayo({
       lote_id: codigoFinal,
       investigador: investigador || req.user?.nombre || 'Investigador ULEAM',
-      tipo_sustrato: normalizeTipoSustrato(sustratoFinal),
+      tipo_sustrato: normalizeTipoSustrato(sustratoFinal, req.body?.sustrato_personalizado),
+      sustrato_personalizado: req.body?.sustrato_personalizado,
       tipo_azucar,
+      azucar_personalizado: req.body?.azucar_personalizado,
+      cantidad_azucar_g: req.body?.cantidad_azucar_g,
       temperatura_c: temperaturaObjetivoNum,
       masa_inoculo_g: masaInoculoNum,
       porcentaje_inoculo: pctInoculoNum,
@@ -222,6 +256,18 @@ const crearEnsayo = async (req, res) => {
 const actualizarEnsayo = async (req, res) => {
   const { id } = req.params;
   try {
+    const existente = await ensayoRepository.buscarPorIdOCodigo(id);
+    if (!existente) {
+      return res.status(404).json({
+        success: false,
+        data: null,
+        message: `El ensayo '${id}' no existe.`,
+        error: 'TRIAL_NOT_FOUND',
+      });
+    }
+    verificarPropiedadEnsayo(existente, req);
+    await ensayoRepository.asegurarEnSQLite(id);
+
     const actualizado = ensayosService.actualizarEnsayo(id, req.body || {});
     if (pool.isNeonConfigured()) {
       await ensayoRepository.guardar(actualizado);
@@ -262,6 +308,18 @@ const agregarLectura = async (req, res) => {
   const { minutos: minutosValor, ph: phValor, temperatura: temperaturaValor, indice_refraccion: refraccionValor } = validacion.datosSaneados;
 
   try {
+    const existente = await ensayoRepository.buscarPorIdOCodigo(id);
+    if (!existente) {
+      return res.status(404).json({
+        success: false,
+        data: null,
+        message: `El ensayo '${id}' no existe.`,
+        error: 'TRIAL_NOT_FOUND',
+      });
+    }
+    verificarPropiedadEnsayo(existente, req);
+    await ensayoRepository.asegurarEnSQLite(id);
+
     const resultado = ensayosService.agregarLectura(id, {
       tiempo_minutos: minutosValor,
       ph: phValor,
@@ -324,6 +382,16 @@ const finalizarEnsayo = async (req, res) => {
   }
 
   try {
+    const existente = await ensayoRepository.buscarPorIdOCodigo(id);
+    if (!existente) {
+      return res.status(404).json({
+        success: false,
+        data: null,
+        message: `El ensayo '${id}' no fue encontrado.`,
+        error: 'ENSAYO_NOT_FOUND',
+      });
+    }
+    verificarPropiedadEnsayo(existente, req);
     const updated = await ensayoRepository.finalizar(id, viscosidadFinal);
 
     return res.status(200).json({
@@ -339,11 +407,11 @@ const finalizarEnsayo = async (req, res) => {
       error: null,
     });
   } catch (error) {
-    return res.status(400).json({
+    return res.status(error.statusCode || 400).json({
       success: false,
       data: null,
-      message: 'No fue posible finalizar el ensayo.',
-      error: error.message,
+      message: error.message || 'No fue posible finalizar el ensayo.',
+      error: error.errorCode || error.message,
     });
   }
 };
@@ -354,6 +422,16 @@ const finalizarEnsayo = async (req, res) => {
 const archivarEnsayo = async (req, res) => {
   const { id } = req.params;
   try {
+    const existente = await ensayoRepository.buscarPorIdOCodigo(id);
+    if (!existente) {
+      return res.status(404).json({
+        success: false,
+        data: null,
+        message: `El ensayo '${id}' no fue encontrado.`,
+        error: 'ENSAYO_NOT_FOUND',
+      });
+    }
+    verificarPropiedadEnsayo(existente, req);
     const archivado = await ensayoRepository.archivar(id);
     if (!archivado) {
       return res.status(404).json({

@@ -249,7 +249,7 @@ export default function FeedbackLoopScreen({ navigation }) {
         <View style={styles.successBox}>
           <Text style={styles.successTitle}>🎉 ¡Lote Incorporado al Modelo Exitosamente!</Text>
           <Text style={styles.successDesc}>
-            Se agregaron {resultadoEntrenamiento.muestras} muestras experimentales del lote "{resultadoEntrenamiento.lote}". El modelo Hill de SQLite ha sido recalibrado en vivo.
+            Se agregaron {resultadoEntrenamiento.muestras} muestras experimentales del lote "{resultadoEntrenamiento.lote}". El modelo biofísico Hill ha sido recalibrado en vivo.
           </Text>
         </View>
       ) : null}

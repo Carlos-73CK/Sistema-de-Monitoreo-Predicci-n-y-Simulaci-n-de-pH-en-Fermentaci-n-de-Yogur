@@ -93,10 +93,10 @@ export default function DashboardScreen({ navigation }) {
                   </View>
                 </View>
                 <Text style={styles.profileEmail}>
-                  {user?.email || 'e1312274663@live.uleam.edu.ec'}
+                  {user?.email || 'Sesión no iniciada (toca Cambiar para ingresar)'}
                 </Text>
                 <Text style={styles.profileHint}>
-                  Tus ensayos, lecturas y cinéticas se aíslan y guardan bajo tu perfil en SQLite.
+                  Tus ensayos, lecturas y cinéticas se aíslan y guardan de forma segura bajo tu perfil institucional.
                 </Text>
               </View>
             </View>

@@ -1,4 +1,4 @@
-import React, { useContext, useState } from 'react';
+import React, { useContext, useState, useRef } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { AuthContext } from '../context/AuthContext';
 import authService from '../services/authService';
+import { scrollToTop } from '../utils/scrollHelper';
 import FooterBar from '../components/common/FooterBar';
 import ScientificIcon from '../components/common/ScientificIcons';
 import PasswordStrengthBar from '../components/common/PasswordStrengthBar';
@@ -19,6 +20,7 @@ import theme from '../styles/theme';
 
 export default function RegistroScreen({ navigation }) {
   const { login, userToken } = useContext(AuthContext);
+  const scrollViewRef = useRef(null);
 
   const [nombres, setNombres] = useState('');
   const [apellidos, setApellidos] = useState('');
@@ -30,10 +32,16 @@ export default function RegistroScreen({ navigation }) {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [rol, setRol] = useState('estudiante');
   const [aceptaTerminos, setAceptaTerminos] = useState(false);
+  const [recordarUnClic, setRecordarUnClic] = useState(false);
 
   const [cargando, setCargando] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
+
+  const mostrarErrorRegistro = (msg) => {
+    setErrorMsg(msg);
+    scrollToTop(scrollViewRef);
+  };
 
   const handleRegistro = async () => {
     setErrorMsg('');
@@ -45,39 +53,39 @@ export default function RegistroScreen({ navigation }) {
     const cleanEmail = email.trim().toLowerCase();
 
     if (!cleanNombres || cleanNombres.length < 2) {
-      setErrorMsg('⚠️ Ingrese sus nombres completos (mínimo 2 letras).');
+      mostrarErrorRegistro('⚠️ Ingrese sus nombres completos (mínimo 2 letras).');
       return;
     }
 
     if (!cleanApellidos || cleanApellidos.length < 2) {
-      setErrorMsg('⚠️ Ingrese sus apellidos completos (mínimo 2 letras).');
+      mostrarErrorRegistro('⚠️ Ingrese sus apellidos completos (mínimo 2 letras).');
       return;
     }
 
     const usernameRegex = /^[a-zA-Z0-9._-]+$/;
     if (!cleanUsername || cleanUsername.length < 3 || !usernameRegex.test(cleanUsername)) {
-      setErrorMsg('⚠️ Ingrese un nombre de usuario válido (3 a 30 caracteres alfanuméricos, puntos o guiones).');
+      mostrarErrorRegistro('⚠️ Ingrese un nombre de usuario válido (3 a 30 caracteres alfanuméricos, puntos o guiones).');
       return;
     }
 
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     if (!cleanEmail || !emailRegex.test(cleanEmail)) {
-      setErrorMsg('⚠️ Ingrese un correo electrónico institucional válido (ej: usuario@uleam.edu.ec).');
+      mostrarErrorRegistro('⚠️ Ingrese un correo electrónico institucional válido (ej: usuario@uleam.edu.ec).');
       return;
     }
 
     if (!password || password.length < 6) {
-      setErrorMsg('⚠️ La contraseña debe tener al menos 6 caracteres.');
+      mostrarErrorRegistro('⚠️ La contraseña debe tener al menos 6 caracteres.');
       return;
     }
 
     if (password !== confirmPassword) {
-      setErrorMsg('⚠️ Las contraseñas no coinciden. Por favor verifíquelas.');
+      mostrarErrorRegistro('⚠️ Las contraseñas no coinciden. Por favor verifíquelas.');
       return;
     }
 
     if (!aceptaTerminos) {
-      setErrorMsg('⚠️ Debe aceptar el aviso de privacidad y términos conforme a la LOPDP (Ecuador).');
+      mostrarErrorRegistro('⚠️ Debe aceptar el aviso de privacidad y términos conforme a la LOPDP (Ecuador).');
       return;
     }
 
@@ -96,19 +104,30 @@ export default function RegistroScreen({ navigation }) {
       });
 
       if (res && res.data) {
+        if (recordarUnClic) {
+          await authService.saveRememberedProfile({
+            nombre: res.data.user?.nombre || cleanNombres,
+            apellidos: res.data.user?.apellidos || cleanApellidos,
+            username: res.data.user?.username || cleanUsername,
+            email: res.data.user?.email || cleanEmail,
+            rol: res.data.user?.rol || rol,
+            password,
+          });
+        }
         setSuccessMsg(`¡Bienvenido(a) ${cleanNombres}! Cuenta creada exitosamente.`);
+        scrollToTop(scrollViewRef);
         // Auto-login con el token y datos devueltos
         await login(res.data.token, res.data.user);
       } else {
-        setErrorMsg('⚠️ ' + (res?.message || 'No se pudo completar el registro.'));
+        mostrarErrorRegistro('⚠️ ' + (res?.message || 'No se pudo completar el registro.'));
       }
     } catch (error) {
       console.warn('[RegistroScreen] Error:', error);
       const serverMsg = error.response?.data?.message;
       if (serverMsg) {
-        setErrorMsg('⚠️ ' + serverMsg);
+        mostrarErrorRegistro('⚠️ ' + serverMsg);
       } else {
-        setErrorMsg('⚠️ Error al comunicarse con el servidor de autenticación.');
+        mostrarErrorRegistro('⚠️ Error al comunicarse con el servidor de autenticación.');
       }
     } finally {
       setCargando(false);
@@ -121,6 +140,7 @@ export default function RegistroScreen({ navigation }) {
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       <ScrollView
+        ref={scrollViewRef}
         style={styles.scrollView}
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
@@ -320,6 +340,32 @@ export default function RegistroScreen({ navigation }) {
               Acepto el aviso de privacidad y el tratamiento de mis datos personales con fines académicos y de investigación conforme a la <Text style={styles.termsHighlight}>Ley Orgánica de Protección de Datos Personales (LOPDP - Ecuador)</Text>.
             </Text>
           </Pressable>
+
+          {/* Recordar perfil para acceso rápido 1-Clic SOLO en este dispositivo */}
+          <Pressable
+            style={styles.rememberDeviceRow}
+            onPress={() => setRecordarUnClic(!recordarUnClic)}
+          >
+            <View style={[styles.checkbox, recordarUnClic && styles.checkboxBlueActive]}>
+              {recordarUnClic ? (
+                <ScientificIcon name="check" size={12} color="#FFFFFF" />
+              ) : null}
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.rememberDeviceTitle}>
+                Recordar para iniciar con un solo clic
+              </Text>
+              <Text style={styles.rememberDeviceHint}>
+                Se guarda únicamente de forma local en este dispositivo o navegador (no se comparte en la red).
+              </Text>
+            </View>
+          </Pressable>
+
+          {errorMsg ? (
+            <View style={[styles.errorBox, { marginBottom: 10 }]}>
+              <Text style={styles.errorText}>{errorMsg}</Text>
+            </View>
+          ) : null}
 
           <Pressable
             style={[styles.button, styles.primaryButton, cargando && styles.buttonDisabled]}
@@ -604,5 +650,30 @@ const styles = StyleSheet.create({
     color: theme.colors.primary,
     fontWeight: '800',
     textDecorationLine: 'underline',
+  },
+  rememberDeviceRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    backgroundColor: '#F0F9FF',
+    borderWidth: 1,
+    borderColor: '#BAE6FD',
+    borderRadius: 8,
+    padding: 10,
+    marginBottom: 8,
+  },
+  checkboxBlueActive: {
+    backgroundColor: '#0284C7',
+    borderColor: '#0284C7',
+  },
+  rememberDeviceTitle: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#0369A1',
+  },
+  rememberDeviceHint: {
+    fontSize: 11,
+    color: '#475569',
+    marginTop: 2,
+    lineHeight: 15,
   },
 });

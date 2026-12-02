@@ -138,16 +138,31 @@ export const ensayosService = {
 
     // Cargar ensayos locales guardados en este dispositivo
     const locales = await getEnsayosLocales();
+    const emailSearch = filtros.usuarioEmail ? String(filtros.usuarioEmail).trim().toLowerCase() : null;
 
     if (serverOk) {
       // Sincronizar: agregar los locales que no estén en servidor
       const idsServidor = new Set(trialsServidor.map((t) => t.lote_id));
-      const combinados = [...trialsServidor];
+      let combinados = [...trialsServidor];
       for (const loc of locales) {
         if (!idsServidor.has(loc.lote_id)) {
-          combinados.push(loc);
+          if (filtros.misEnsayos && emailSearch) {
+            if (loc.usuario_email && String(loc.usuario_email).trim().toLowerCase() === emailSearch) {
+              combinados.push(loc);
+            }
+          } else {
+            combinados.push(loc);
+          }
         }
       }
+
+      // Si se solicitó filtrar estrictamente por misEnsayos, garantizar aislamiento
+      if (filtros.misEnsayos && emailSearch) {
+        combinados = combinados.filter(
+          (t) => t.usuario_email && String(t.usuario_email).trim().toLowerCase() === emailSearch
+        );
+      }
+
       return combinados;
     }
 
@@ -160,11 +175,12 @@ export const ensayosService = {
       }
     }
 
-    if (filtros.usuarioEmail && filtros.misEnsayos) {
-      const emailSearch = String(filtros.usuarioEmail).trim().toLowerCase();
-      const filtrados = todosLocales.filter((t) => t.usuario_email && t.usuario_email.toLowerCase() === emailSearch);
-      // Si el usuario no tiene muestras propias aún, permitir que visualice las de referencia o sus locales
-      return filtrados.length > 0 ? filtrados : todosLocales;
+    if (filtros.misEnsayos && emailSearch) {
+      const filtrados = todosLocales.filter(
+        (t) => t.usuario_email && String(t.usuario_email).trim().toLowerCase() === emailSearch
+      );
+      // Devolver exactamente las muestras del usuario (si tiene 0, devolver array vacío sin filtrar con muestras ajenas)
+      return filtrados;
     }
 
     return todosLocales;
@@ -216,7 +232,10 @@ export const ensayosService = {
       usuario_email: datos.usuario_email,
       usuario_id: datos.usuario_id,
       tipo_sustrato: datos.tipo_sustrato || datos.tipoSustrato || 'vaca',
+      sustrato_personalizado: datos.sustrato_personalizado || null,
       tipo_azucar: datos.tipo_azucar || datos.tipoAzucar || 'lactosa',
+      azucar_personalizado: datos.azucar_personalizado || null,
+      cantidad_azucar_g: datos.cantidad_azucar_g !== undefined ? Number(datos.cantidad_azucar_g) : null,
       temperatura_c: tempNum,
       masa_inoculo_g: masaNum,
       volumen_ml: volNum,
@@ -252,10 +271,7 @@ export const ensayosService = {
       actualizado_en: new Date().toISOString(),
     };
 
-    // Guardar inmediatamente en almacenamiento local del dispositivo
-    await guardarEnsayoLocal(ensayoLocal);
-
-    // Intentar persistir en el SQLite del servidor
+    // Intentar persistir primero en el servidor (evita desincronización o bypass si el servidor rechaza por validación/privacidad)
     try {
       const res = await api.post('/ai/trials', payload);
       const dataServidor = res.data?.data || res.data;
@@ -272,10 +288,12 @@ export const ensayosService = {
       }
     } catch (err) {
       if (!isNetworkError(err)) {
-        throw err; // Error de validación fisicoquímica u otro error explícito del backend
+        throw err; // Error de validación fisicoquímica o privacidad (403) del backend
       }
       console.warn('[ensayosService] Backend offline, ensayo registrado en almacenamiento local autónomo.');
     }
+
+    await guardarEnsayoLocal(ensayoLocal);
 
     return {
       trial: ensayoLocal,
@@ -306,28 +324,33 @@ export const ensayosService = {
       indice_refraccion: brix,
     };
 
-    // Actualizar copia local
-    try {
-      const locales = await getEnsayosLocales();
-      const ensayo = locales.find((e) => e.lote_id === loteId);
-      if (ensayo) {
-        if (!Array.isArray(ensayo.lecturas)) ensayo.lecturas = [];
-        const existIdx = ensayo.lecturas.findIndex((l) => (l.minutos ?? l.tiempo_minutos) === min);
-        if (existIdx >= 0) {
-          ensayo.lecturas[existIdx] = { ...ensayo.lecturas[existIdx], ...payload };
-        } else {
-          ensayo.lecturas.push({ ...payload, registrado_en: new Date().toISOString() });
-        }
-        await guardarEnsayoLocal(ensayo);
-      }
-    } catch (e) {}
-
-    // Enviar a servidor backend si está disponible
+    // Enviar a servidor backend primero; solo guardar offline ante error de red
     try {
       const res = await api.post(`/ai/trials/${encodeURIComponent(loteId)}/readings`, payload);
-      return res.data?.data || res.data;
+      const serverData = res.data?.data || res.data;
+      if (serverData?.trial) {
+        await guardarEnsayoLocal(serverData.trial);
+      }
+      return serverData;
     } catch (err) {
-      console.warn('[ensayosService] Guardando lectura localmente (backend no disponible):', err.message);
+      if (!isNetworkError(err)) {
+        throw err;
+      }
+      console.warn('[ensayosService] Guardando lectura localmente (backend offline):', err.message);
+      try {
+        const locales = await getEnsayosLocales();
+        const ensayo = locales.find((e) => e.lote_id === loteId);
+        if (ensayo) {
+          if (!Array.isArray(ensayo.lecturas)) ensayo.lecturas = [];
+          const existIdx = ensayo.lecturas.findIndex((l) => (l.minutos ?? l.tiempo_minutos) === min);
+          if (existIdx >= 0) {
+            ensayo.lecturas[existIdx] = { ...ensayo.lecturas[existIdx], ...payload };
+          } else {
+            ensayo.lecturas.push({ ...payload, registrado_en: new Date().toISOString() });
+          }
+          await guardarEnsayoLocal(ensayo);
+        }
+      } catch (e) {}
       return { success: true, local: true };
     }
   },
@@ -340,28 +363,67 @@ export const ensayosService = {
   eliminarLectura: async (loteId, minuto) => {
     try {
       const res = await api.delete(`/ai/trials/${encodeURIComponent(loteId)}/readings/${minuto}`);
+      const serverData = res.data?.data || res.data;
+      if (serverData?.trial) {
+        await guardarEnsayoLocal(serverData.trial);
+      }
       return res.data;
     } catch (err) {
-      console.warn('[ensayosService] Error al eliminar lectura en backend:', err.message);
+      if (!isNetworkError(err)) {
+        throw err;
+      }
+      console.warn('[ensayosService] Error de red al eliminar lectura en backend:', err.message);
     }
   },
 
   /**
-   * Elimina un lote completo de SQLite y de local
+   * Finaliza un lote registrando estado y viscosidad final
+   * @param {string} loteId
+   * @param {number|null} viscosidadFinal
+   */
+  finalizarEnsayo: async (loteId, viscosidadFinal) => {
+    try {
+      const res = await api.put(`/ai/trials/${encodeURIComponent(loteId)}`, {
+        estado: 'finalizado',
+        viscosidad_final: Number.isFinite(viscosidadFinal) ? Number(viscosidadFinal) : null,
+      });
+      const serverData = res.data?.data || res.data;
+      if (serverData?.trial) {
+        await guardarEnsayoLocal(serverData.trial);
+      }
+      return serverData;
+    } catch (err) {
+      if (!isNetworkError(err)) {
+        throw err;
+      }
+      console.warn('[ensayosService] Finalización offline:', err.message);
+      return { success: true, local: true };
+    }
+  },
+
+  /**
+   * Elimina un lote completo del servidor y almacenamiento local
    * @param {string} loteId 
    */
   eliminarEnsayo: async (loteId) => {
     try {
-      const locales = await getEnsayosLocales();
-      const filtrados = locales.filter((e) => e.lote_id !== loteId);
-      await storage.setItem(LOCAL_TRIALS_KEY, JSON.stringify(filtrados));
-    } catch (e) {}
-
-    try {
       const res = await api.delete(`/ai/trials/${encodeURIComponent(loteId)}`);
+      try {
+        const locales = await getEnsayosLocales();
+        const filtrados = locales.filter((e) => e.lote_id !== loteId);
+        await storage.setItem(LOCAL_TRIALS_KEY, JSON.stringify(filtrados));
+      } catch (e) {}
       return res.data;
     } catch (err) {
-      console.warn('[ensayosService] Error al eliminar ensayo en backend:', err.message);
+      if (!isNetworkError(err)) {
+        throw err;
+      }
+      console.warn('[ensayosService] Error de red al eliminar ensayo en backend:', err.message);
+      try {
+        const locales = await getEnsayosLocales();
+        const filtrados = locales.filter((e) => e.lote_id !== loteId);
+        await storage.setItem(LOCAL_TRIALS_KEY, JSON.stringify(filtrados));
+      } catch (e) {}
     }
   },
 

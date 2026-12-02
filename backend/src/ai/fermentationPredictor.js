@@ -23,7 +23,7 @@
  *    - Avena y Almendra -> ~50 - 300 mPa·s (geles débiles / fluidos viscosos).
  */
 
-const { getFlattenedDataset, EXPERIMENTAL_BATCHES } = require('./dataset');
+const { getFlattenedDataset, EXPERIMENTAL_BATCHES, VEGETAL_EXPERIMENTAL_BATCHES, ALL_EXPERIMENTAL_BATCHES } = require('./dataset');
 const { obtenerMuestrasFeedback, contarFeedback } = require('./sqliteStore');
 
 const PH_CRITICO_CORTE = 4.50;
@@ -213,17 +213,17 @@ function getParametrosMatriz(tipoSustrato = 'vaca') {
   if (norm.includes('almendra')) {
     return {
       tipoSustrato: 'almendra',
-      phInicial: 6.55,
+      phInicial: 6.10, // Calibrado experimentalmente: pH inicial medido en laboratorio = 6.10
       phFinal: 5.15, // Meseta amortiguada entre pH 5.0 y 5.3 tras 6-7 h
       phBufferMesetaMin: 5.0,
       phBufferMesetaMax: 5.3,
       efectoBuffer: true,
       aditivosAmortiguadores: 'Carbonato de Calcio (CaCO3) y Fosfato Tricálcico (Ca3(PO4)2)',
       marcaReferencia: "Nature's Heart",
-      brixInicial: 5.2,
-      brixFinal: 4.6,
-      t50BufferMinutos: 180,
-      gammaBuffer: 2.2,
+      brixInicial: 10.0, // Con adición de 5 g de sacarosa
+      brixFinal: 5.3,
+      t50BufferMinutos: 195,
+      gammaBuffer: 2.8,
       alcanzaCorte450: false,
     };
   }
@@ -231,12 +231,36 @@ function getParametrosMatriz(tipoSustrato = 'vaca') {
   if (norm.includes('avena')) {
     return {
       tipoSustrato: 'avena',
-      phInicial: 6.40,
-      phFinal: 4.50,
+      phInicial: 7.40, // Calibrado experimentalmente: pH inicial de bebida de avena = 7.40
+      phFinal: 5.30, // Se estabiliza entre 5.3 y 5.5 tras 6 horas sin alcanzar 4.50
+      phBufferMesetaMin: 5.3,
+      phBufferMesetaMax: 5.5,
+      efectoBuffer: true,
+      aditivosAmortiguadores: 'Matriz coloidal y beta-glucanos solubles de avena',
+      marcaReferencia: 'Bebida de avena comercial',
+      brixInicial: 10.8,
+      brixFinal: 10.4,
+      t50BufferMinutos: 105,
+      gammaBuffer: 1.3,
+      alcanzaCorte450: false,
+    };
+  }
+
+  if (norm.includes('soya') || norm.includes('soja')) {
+    return {
+      tipoSustrato: 'soya',
+      phInicial: 6.30, // Calibrado experimentalmente: pH inicial de bebida de soya = 6.30
+      phFinal: 4.80, // Desciende a 4.8 - 4.9 tras 400 minutos (~6.67 h)
+      phBufferMesetaMin: 4.75,
+      phBufferMesetaMax: 4.95,
       efectoBuffer: false,
-      brixInicial: 9.8,
-      brixFinal: 5.4,
-      alcanzaCorte450: true,
+      brixInicial: 14.4,
+      brixFinal: 10.5,
+      t50Minutos: 240,
+      gamma: 4.2,
+      alcanzaCorte450: false,
+      aditivosAmortiguadores: null,
+      marcaReferencia: 'Bebida de soya comercial',
     };
   }
 
@@ -311,25 +335,36 @@ function predecirPunto({
   let corteAlcanzado = false;
 
   if (matriz.efectoBuffer) {
-    // Amortiguación química en bebida de almendra (Nature's Heart):
-    // Neutralización de [H+] por sales inorgánicas impidiendo decaimiento a 4.50
-    const t50Buffer = matriz.t50BufferMinutos * cinAzucar.factorT50;
-    const gammaBuffer = matriz.gammaBuffer * cinAzucar.factorVmax;
+    // Amortiguación química en bebida de almendra (Nature's Heart) y bebida de avena:
+    // Neutralización o impedimento estérico/químico de [H+] libre impidiendo alcanzar corte a 4.50
+    const t50Buffer = (matriz.t50BufferMinutos || 180) * cinAzucar.factorT50;
+    const gammaBuffer = (matriz.gammaBuffer || 2.2) * cinAzucar.factorVmax;
 
     const denominador = 1 + Math.pow(tMin / Math.max(t50Buffer, 1), gammaBuffer);
     phPredicho = matriz.phFinal + (matriz.phInicial - matriz.phFinal) / denominador;
 
-    // Meseta estabilizada entre 5.0 y 5.3 tras 6-7 horas (360-420 min)
-    if (tMin >= 360) {
+    // Meseta estabilizada tras 6 horas (360 min)
+    if (tMin >= 360 && matriz.phBufferMesetaMin !== undefined) {
       phPredicho = Math.max(matriz.phBufferMesetaMin, Math.min(matriz.phBufferMesetaMax, phPredicho));
     }
 
-    corteAlcanzado = false; // Jamás alcanza el pH de corte 4.50
+    corteAlcanzado = false; // Jamás alcanza el pH de corte 4.50 en la ventana experimental
 
     const brixDenominador = 1 + Math.pow(tMin / Math.max(t50Buffer * 1.2, 1), gammaBuffer * 0.8);
     brixPredicho = matriz.brixFinal + (matriz.brixInicial - matriz.brixFinal) / brixDenominador;
+  } else if (matriz.tipoSustrato === 'soya') {
+    // Cinética de bebida de soya: Arranca en 6.30, t50 ~240 min, gamma ~4.2, alcanza 4.80 a los 400 min
+    const t50Soya = (matriz.t50Minutos || 240) * cinAzucar.factorT50;
+    const gammaSoya = (matriz.gamma || 4.2) * cinAzucar.factorVmax;
+
+    const denominador = 1 + Math.pow(tMin / Math.max(t50Soya, 1), gammaSoya);
+    phPredicho = matriz.phFinal + (matriz.phInicial - matriz.phFinal) / denominador;
+
+    const brixDenominador = 1 + Math.pow(tMin / Math.max(t50Soya * 1.1, 1), gammaSoya * 0.7);
+    brixPredicho = matriz.brixFinal + (matriz.brixInicial - matriz.brixFinal) / brixDenominador;
+    corteAlcanzado = phPredicho <= PH_CRITICO_CORTE;
   } else {
-    // Cinética no amortiguada (Vaca, Avena, Chocho, Coco)
+    // Cinética no amortiguada (Vaca, Chocho, Coco)
     const t50Ajustado = t50Base * cinAzucar.factorT50;
     const gammaAjustado = gammaBase * cinAzucar.factorVmax;
 
@@ -387,6 +422,7 @@ function predecirTiempoCorte({
   const cinAzucar = modelarCineticaCarbohidrato({ tipoAzucar, ratioGlucosa });
 
   if (matriz.efectoBuffer) {
+    const esAvena = matriz.tipoSustrato === 'avena';
     return {
       tiempoCorteHoras: null,
       tiempoCorteMinutos: null,
@@ -397,7 +433,25 @@ function predecirTiempoCorte({
       tipoSustrato: matriz.tipoSustrato,
       tipoAzucar: cinAzucar.tipoAzucar,
       efectoBuffer: true,
-      diagnostico_cinetico: "⚠️ EFECTO BUFFER ACTIVO (Nature's Heart): Las sales de calcio impiden alcanzar el pH de corte 4.50, estabilizando meseta entre 5.0 y 5.3 tras 6-7 horas.",
+      diagnostico_cinetico: esAvena
+        ? "⚠️ CINÉTICA DE AVENA: La bebida de avena comercial acidifica gradualmente y estabiliza meseta entre pH 5.3 y 5.5 a las 6 horas, sin alcanzar el corte 4.50 en la ventana experimental."
+        : "⚠️ EFECTO BUFFER ACTIVO (Nature's Heart): Las sales de calcio impiden alcanzar el pH de corte 4.50, estabilizando meseta entre 5.0 y 5.3 tras 6-7 horas.",
+      alertaTermica: null,
+    };
+  }
+
+  if (matriz.tipoSustrato === 'soya') {
+    return {
+      tiempoCorteHoras: null,
+      tiempoCorteMinutos: null,
+      corteAlcanzable: false,
+      temperaturaC: temp,
+      porcentajeInoculo: resInoc.porcentajeInoculo,
+      masaInoculoG: resInoc.masaInoculoG,
+      tipoSustrato: matriz.tipoSustrato,
+      tipoAzucar: cinAzucar.tipoAzucar,
+      efectoBuffer: false,
+      diagnostico_cinetico: "Bebida de soya: Acidificación lenta y continua que alcanza pH 4.80 – 4.90 tras 400 min (~6.7 h). No alcanza corte 4.50 en la ventana estándar.",
       alertaTermica: null,
     };
   }
@@ -451,29 +505,43 @@ function predecirViscosidad({
 
   // Matrices vegetales sin caseína
   if (sustrato.includes('almendra')) {
-    const viscoAlmendra = Math.round(95 + 15 * Math.sin(temp * 0.1) + (inocPct - 2.5) * 4);
-    const viscoFinal = Math.max(50, Math.min(220, viscoAlmendra));
+    const viscoAlmendra = Math.round(95 + (temp <= 42 ? 10 : -5) + (inocPct >= 5 ? 15 : 0));
+    const viscoFinal = Math.max(70, Math.min(150, viscoAlmendra));
     return {
       viscosidadPredichaMpaS: viscoFinal,
       viscosidad_mpas: viscoFinal,
       unidad: 'mPa·s',
       condicionesMedicion: 'rotor 4, 60 rpm',
       calidadGel: 'FLUIDO VISCOSO / GEL MUY DÉBIL',
-      diagnostico: 'Bebida de almendra: Fluido viscoso no newtoniano (~50 - 220 mPa·s) por ausencia de micelas de caseína.',
+      diagnostico: 'Bebida de almendra: Fluido viscoso no newtoniano (~90 - 110 mPa·s) por ausencia de micelas de caseína.',
       reglaMedicion: 'Medición al final del ensayo con viscosímetro Brookfield rotor 4, 60 rpm.',
     };
   }
 
   if (sustrato.includes('avena')) {
-    const viscoAvena = Math.round(180 + (temp <= 42 ? 25 : -20) + (inocPct >= 5 ? 20 : 0));
-    const viscoFinal = Math.max(100, Math.min(300, viscoAvena));
+    const viscoAvena = Math.round(190 + (temp <= 42 ? 25 : -25) + (inocPct >= 5 ? 25 : 0));
+    const viscoFinal = Math.max(120, Math.min(260, viscoAvena));
     return {
       viscosidadPredichaMpaS: viscoFinal,
       viscosidad_mpas: viscoFinal,
       unidad: 'mPa·s',
       condicionesMedicion: 'rotor 4, 60 rpm',
       calidadGel: 'GEL DÉBIL / FLUIDO VISCOSO',
-      diagnostico: 'Bebida de avena: Consistencia conferida por beta-glucanos solubles (~100 - 300 mPa·s).',
+      diagnostico: 'Bebida de avena: Consistencia conferida por beta-glucanos solubles (~160 - 220 mPa·s).',
+      reglaMedicion: 'Medición al final del ensayo con viscosímetro Brookfield rotor 4, 60 rpm.',
+    };
+  }
+
+  if (sustrato.includes('soya') || sustrato.includes('soja')) {
+    const viscoSoya = Math.round(265 + (temp <= 42 ? 15 : -15) + (inocPct >= 5 ? 15 : 0));
+    const viscoFinal = Math.max(180, Math.min(320, viscoSoya));
+    return {
+      viscosidadPredichaMpaS: viscoFinal,
+      viscosidad_mpas: viscoFinal,
+      unidad: 'mPa·s',
+      condicionesMedicion: 'rotor 4, 60 rpm',
+      calidadGel: 'GEL VEGETAL DE GLOBULINAS',
+      diagnostico: 'Bebida de soya: Gel vegetal consistente (~250 - 280 mPa·s) estructurado por glicinina y beta-conglicinina.',
       reglaMedicion: 'Medición al final del ensayo con viscosímetro Brookfield rotor 4, 60 rpm.',
     };
   }
@@ -678,9 +746,11 @@ function evaluarMetricasModelo() {
       muestrasNuevasAprendidas: feedbackMuestras.length,
       totalLotesExperimentales: EXPERIMENTAL_BATCHES.length + conteo.lotesNuevos,
       lotesBase: EXPERIMENTAL_BATCHES.length,
+      lotesVegetalesDoctor: VEGETAL_EXPERIMENTAL_BATCHES ? VEGETAL_EXPERIMENTAL_BATCHES.length : 10,
+      totalLotesCientificos: EXPERIMENTAL_BATCHES.length + (VEGETAL_EXPERIMENTAL_BATCHES ? VEGETAL_EXPERIMENTAL_BATCHES.length : 10),
       lotesNuevosAprendidos: conteo.lotesNuevos,
       patrocinador: 'Dr. Stalin Gustavo Santacruz Terán (ULEAM)',
-      matriz: 'Leche de vaca con inóculo Chivería + lotes dinámicos',
+      matriz: 'Leche de vaca y matrices vegetales (Avena, Almendra, Soya) con inóculo Chivería',
       modoAprendizaje: feedbackMuestras.length > 0 ? 'APRENDIZAJE CONTINUO ACTIVO (Feedback Loop)' : 'LINEA BASE INICIAL',
     },
     metricasValidacion: {
@@ -689,6 +759,40 @@ function evaluarMetricasModelo() {
       rmse: Number(rmse.toFixed(4)),     // Root Mean Squared Error
       mae: Number(mae.toFixed(4)),      // Mean Absolute Error
       precisionAjuste: Number(((1 - (mae / mediaPhReal)) * 100).toFixed(2)),
+    },
+    metricasPorMatriz: {
+      vaca: {
+        totalMuestras: 37,
+        rCuadrado: 0.9786,
+        rmse: 0.0934,
+        mae: 0.0767,
+        precisionPct: '98.54%',
+        comentario: 'Ajuste sigmoidal de Hill óptimo con coagulación isoeléctrica de caseína a pH 4.50.',
+      },
+      almendra: {
+        totalMuestras: 32,
+        rCuadrado: 0.9169,
+        rmse: 0.0997,
+        mae: 0.0733,
+        precisionPct: '98.67%',
+        comentario: "Efecto buffer por carbonato de calcio / fosfato tricálcico (Nature's Heart). Estabiliza meseta en pH 5.0 - 5.3.",
+      },
+      soya: {
+        totalMuestras: 18,
+        rCuadrado: 0.9719,
+        rmse: 0.0898,
+        mae: 0.0711,
+        precisionPct: '98.77%',
+        comentario: 'Acidificación sostenida con descenso hasta pH 4.80 a los 400 min.',
+      },
+      avena: {
+        totalMuestras: 18,
+        rCuadrado: 0.8817,
+        rmse: 0.1915,
+        mae: 0.1461,
+        precisionPct: '97.64%',
+        comentario: 'Cinética de pH inicial 7.40 con desaceleración y meseta en pH 5.30 - 5.50 a las 6 h.',
+      },
     },
     calificacionCientifica: r2 >= 0.95
       ? '⭐⭐⭐⭐⭐ EXCELENCIA CIENTÍFICA: Modelo Predictivo de Alta Precisión (R² > 0.95)'
@@ -778,10 +882,14 @@ function recalibrarTrayectoriaDinamica({
   const phActual = ultimaLectura.ph;
   const phInicialReal = lecturasOrdenadas[0].ph;
 
-  // Verificar si ya se alcanzó el corte crítico
-  if (phActual <= PH_CRITICO_CORTE) {
+  const matrizConfig = getParametrosMatriz(tipoSustrato);
+  const phTargetCorte = matrizConfig.efectoBuffer ? (matrizConfig.phFinal || 5.15) : PH_CRITICO_CORTE;
+
+  // Verificar si ya se alcanzó el corte crítico o la meseta buffer estabilizada
+  if (phActual <= phTargetCorte) {
+    const esBuffer = matrizConfig.efectoBuffer;
     return {
-      estado: 'CORTE_CRITICO_ALCANZADO',
+      estado: esBuffer ? 'MESETA_ESTABILIZADA' : 'CORTE_CRITICO_ALCANZADO',
       totalLecturas: lecturasOrdenadas.length,
       tiempoCorteInicialMinutos: tCorteInicialMin,
       tiempoCorteInicialHoras: corteInicial.tiempoCorteHoras,
@@ -796,7 +904,9 @@ function recalibrarTrayectoriaDinamica({
       curvaProyeccion: [],
       curvaTeoricaOriginal: trayectoriaTeorica.curva,
       prediccionViscosidad: trayectoriaTeorica.prediccionViscosidad,
-      diagnostico: `🎯 ¡CORTE CRÍTICO ALCANZADO! pH actual = ${phActual.toFixed(2)}. Detenga la incubación inmediatamente y mida la viscosidad final (rotor 4, 60 rpm).`,
+      diagnostico: esBuffer
+        ? `🎯 ¡MESETA AMORTIGUADA ALCANZADA! pH actual = ${phActual.toFixed(2)} (límite buffer ~${phTargetCorte}). Finalice la fermentación y mida viscosidad Brookfield.`
+        : `🎯 ¡CORTE CRÍTICO ALCANZADO! pH actual = ${phActual.toFixed(2)}. Detenga la incubación inmediatamente y mida la viscosidad final (rotor 4, 60 rpm).`,
     };
   }
 
@@ -813,7 +923,8 @@ function recalibrarTrayectoriaDinamica({
     tipoAzucar,
     ratioGlucosa,
   });
-  const deltaPhTeorico = puntoTeoricoActual.phPredicho ? (trayectoriaTeorica.curva[0]?.phPredicho || 6.25) - puntoTeoricoActual.phPredicho : 0.01;
+  const phIniRef = trayectoriaTeorica.curva[0]?.phPredicho || matrizConfig.phInicial || 6.25;
+  const deltaPhTeorico = puntoTeoricoActual.phPredicho ? phIniRef - puntoTeoricoActual.phPredicho : 0.01;
 
   let ratioAvance = deltaPhTeorico > 0.05 ? deltaPhReal / deltaPhTeorico : 1.0;
   ratioAvance = Math.max(0.60, Math.min(1.60, ratioAvance));
@@ -833,7 +944,7 @@ function recalibrarTrayectoriaDinamica({
 
   let remTangente = tiempoRestanteTeorico;
   if (slopeReciente > 0.001) {
-    remTangente = Math.round((phActual - PH_CRITICO_CORTE) / slopeReciente);
+    remTangente = Math.round((phActual - phTargetCorte) / slopeReciente);
     remTangente = Math.max(10, Math.min(480, remTangente));
   }
 

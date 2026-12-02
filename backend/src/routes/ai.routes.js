@@ -67,9 +67,9 @@ router.post('/trials/:loteId/readings', addTrialReading);
 router.delete('/trials/:loteId/readings/:min', authenticateToken, deleteTrialReading);
 router.delete('/trials/:loteId', authenticateToken, deleteTrial);
 
-// Historial de simulaciones y bitácora de auditoría
+// Historial de simulaciones y bitácora de auditoría (auditoría protegida con JWT)
 router.get('/simulations', getSavedSimulations);
-router.get('/audit', getAuditLogs);
+router.get('/audit', authenticateToken, getAuditLogs);
 
 // Feedback Loop: Enriquecimiento dinámico del dataset (requiere usuario autenticado)
 router.post('/feedback', authenticateToken, submitFeedbackBatch);

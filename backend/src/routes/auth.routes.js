@@ -30,6 +30,6 @@ router.post('/login', authLimiter, login);
 router.post('/forgot-password', authLimiter, forgotPassword);
 router.post('/reset-password', authLimiter, resetPassword);
 router.get('/perfil', authLimiter, authenticateToken, getPerfil);
-router.get('/usuarios', getUsuariosDisponibles);
+router.get('/usuarios', authLimiter, authenticateToken, getUsuariosDisponibles);
 
 module.exports = router;

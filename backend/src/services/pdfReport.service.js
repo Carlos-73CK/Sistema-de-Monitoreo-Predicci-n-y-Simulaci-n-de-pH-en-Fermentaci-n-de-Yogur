@@ -21,6 +21,22 @@ const PAGE_HEIGHT = 841.89; // A4 alto
 const CONTENT_WIDTH = PAGE_WIDTH - 2 * MARGIN_2_5_CM; // ~453.5 pt
 
 /**
+ * Limpia emojis y caracteres Unicode fuera de WinAnsi (Windows-1252) para evitar glifos corruptos en Helvetica/PDFKit
+ * @param {string} texto
+ * @returns {string}
+ */
+function limpiarTextoPDF(texto) {
+  if (texto === undefined || texto === null) return '';
+  return String(texto)
+    .replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, '') // pares subrogados (emojis astral-plane)
+    .replace(/[\u2600-\u27BF\uFE00-\uFE0F\u200D]/g, '') // dingbats/símbolos misceláneos (⚠, ❄, ✅, ⚡, etc.)
+    .replace(/[Δ∆]/g, 'Delta ')
+    .replace(/[^\x20-\x7E\xA0-\xFF\u2013\u2014\u2018\u2019\u201C\u201D\u2022]/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+/**
  * Genera el documento PDF en formato buffer binario para descarga
  * @param {Object} trial - Ensayo con lecturas y metadatos
  * @param {Object} [recalibracion] - Datos opcionales de proyección cinética
@@ -39,11 +55,11 @@ function generarReportePDF(trial, recalibracion = null) {
         },
         bufferPages: true,
         info: {
-          Title: `Informe Cinético — Lote ${trial.lote_id || 'PrediYogur'}`,
-          Author: trial.investigador || 'Cátedra de Química de Alimentos (ULEAM)',
+          Title: `Informe Cinético — Lote ${limpiarTextoPDF(trial.lote_id) || 'PrediYogur'}`,
+          Author: limpiarTextoPDF(trial.investigador) || 'Cátedra de Química de Alimentos (ULEAM)',
           Subject: 'Cinética de Acidificación y Monitoreo de Fermentación Láctica',
           Keywords: 'Yogur, Cinética de Hill, pH 4.50, ULEAM, Viscosidad Brookfield',
-          Creator: 'PrediYogur v1.4 — ULEAM',
+          Creator: 'PrediYogur v1.6 — ULEAM',
         },
       });
 
@@ -152,10 +168,10 @@ function dibujarMetadatosEnsayo(doc, trial) {
 
   // Columna 1
   doc.fillColor('#64748B').text('Investigador:', col1, textY1, { continued: true });
-  doc.fillColor('#0F172A').font('Helvetica-Bold').text(` ${trial.investigador || 'Carlos Delgado'}`);
+  doc.fillColor('#0F172A').font('Helvetica-Bold').text(` ${limpiarTextoPDF(trial.investigador) || 'Investigador ULEAM'}`);
 
   doc.font('Helvetica').fillColor('#64748B').text('Sustrato / Azúcar:', col1, textY2, { continued: true });
-  doc.fillColor('#0F172A').font('Helvetica-Bold').text(` ${String(trial.tipo_sustrato || 'vaca').toUpperCase()} (${String(trial.tipo_azucar || 'sacarosa').toUpperCase()})`);
+  doc.fillColor('#0F172A').font('Helvetica-Bold').text(` ${limpiarTextoPDF(String(trial.tipo_sustrato || 'vaca')).toUpperCase()} (${limpiarTextoPDF(String(trial.tipo_azucar || 'sacarosa')).toUpperCase()})`);
 
   doc.font('Helvetica').fillColor('#64748B').text('Temperatura Incubación:', col1, textY3, { continued: true });
   doc.fillColor('#0F172A').font('Helvetica-Bold').text(` ${Number(trial.temperatura_c || 42.0).toFixed(1)} °C`);
@@ -307,7 +323,7 @@ function dibujarGraficoCineticoVectorial(doc, trial, recalibracion) {
 }
 
 /**
- * 4. Tabla de Mediciones Experimentales
+ * 4. Tabla de Mediciones Experimentales (Minuto, pH Medido, Temp °C)
  */
 function dibujarTablaMediciones(doc, trial) {
   const left = MARGIN_2_5_CM;
@@ -320,48 +336,35 @@ function dibujarTablaMediciones(doc, trial) {
 
   doc.y += 6;
 
-  // Anchos de columna
+  // Anchos de las 3 columnas solicitadas: Minuto, pH Medido y Temp (°C)
   const colWidths = {
-    min: 55,
-    phObs: 65,
-    temp: 65,
-    brix: 65,
-    delta: 65,
-    estado: 138,
+    min: 150,
+    phObs: 152,
+    temp: CONTENT_WIDTH - 302,
   };
 
-  const tableTop = doc.y;
-  const headerHeight = 18;
+  const dibujarCabeceraTabla = (yPos) => {
+    const headerHeight = 20;
+    doc.rect(left, yPos, CONTENT_WIDTH, headerHeight).fill('#003366');
+    doc.fillColor('#FFFFFF').fontSize(8.5).font('Helvetica-Bold');
+    doc.text('Minuto', left + 12, yPos + 6, { width: colWidths.min - 12, align: 'left' });
+    doc.text('pH Medido', left + colWidths.min, yPos + 6, { width: colWidths.phObs, align: 'center' });
+    doc.text('Temp (°C)', left + colWidths.min + colWidths.phObs, yPos + 6, { width: colWidths.temp, align: 'center' });
+    return yPos + headerHeight;
+  };
 
-  // Cabecera de la tabla
-  doc.rect(left, tableTop, CONTENT_WIDTH, headerHeight).fill('#003366');
-
-  doc.fillColor('#FFFFFF').fontSize(8).font('Helvetica-Bold');
-  let xOffset = left + 4;
-  doc.text('Minuto', xOffset, tableTop + 5, { width: colWidths.min, align: 'left' });
-  xOffset += colWidths.min;
-  doc.text('pH Medido', xOffset, tableTop + 5, { width: colWidths.phObs, align: 'center' });
-  xOffset += colWidths.phObs;
-  doc.text('Temp (°C)', xOffset, tableTop + 5, { width: colWidths.temp, align: 'center' });
-  xOffset += colWidths.temp;
-  doc.text('°Brix / Refr.', xOffset, tableTop + 5, { width: colWidths.brix, align: 'center' });
-  xOffset += colWidths.brix;
-  doc.text('Δ vs Ini', xOffset, tableTop + 5, { width: colWidths.delta, align: 'center' });
-  xOffset += colWidths.delta;
-  doc.text('Fase Cinética / Estado', xOffset, tableTop + 5, { width: colWidths.estado, align: 'left' });
-
-  let curY = tableTop + headerHeight;
-  const initialPh = lecturas.length > 0 ? Number(lecturas[0].ph) : 6.65;
+  let curY = dibujarCabeceraTabla(doc.y);
+  const limiteInferiorContenido = PAGE_HEIGHT - MARGIN_2_5_CM - 24;
 
   lecturas.forEach((l, idx) => {
-    // Control de salto de página inteligente
-    if (curY + 18 > PAGE_HEIGHT - MARGIN_2_5_CM - 40) {
+    const rowHeight = 18;
+    // Control de salto de página inteligente sin dejar líneas huérfanas
+    if (curY + rowHeight > limiteInferiorContenido) {
       doc.addPage();
       dibujarEncabezadoInstitucional(doc);
-      curY = doc.y + 10;
+      curY = dibujarCabeceraTabla(doc.y + 6);
     }
 
-    const rowHeight = 16;
     const isEven = idx % 2 === 0;
     doc.rect(left, curY, CONTENT_WIDTH, rowHeight)
       .fill(isEven ? '#F8FAFC' : '#FFFFFF');
@@ -369,42 +372,23 @@ function dibujarTablaMediciones(doc, trial) {
     const min = Number(l.minutos !== undefined ? l.minutos : l.tiempo_minutos);
     const ph = Number(l.ph);
     const temp = Number(l.temperatura !== undefined ? l.temperatura : (l.temperatura_c || trial.temperatura_c || 42.0));
-    const brix = l.indice_refraccion !== undefined && l.indice_refraccion !== null
-      ? `${Number(l.indice_refraccion).toFixed(1)} °Bx`
-      : '—';
-    const delta = (ph - initialPh).toFixed(2);
 
-    let fase = 'Fase Lag (Adaptación)';
-    if (ph <= 4.50) fase = '✅ Punto de Corte Alcanzado';
-    else if (ph < 5.20) fase = 'Fase Logarítmica Rápida';
-    else if (ph < 6.00) fase = 'Acidificación Activa';
+    doc.fontSize(8).font('Helvetica');
+    doc.fillColor('#0F172A').text(`${min} min`, left + 12, curY + 5, { width: colWidths.min - 12, align: 'left' });
 
-    doc.fontSize(7.5).font('Helvetica');
-
-    xOffset = left + 4;
-    doc.fillColor('#0F172A').text(`${min} min`, xOffset, curY + 4, { width: colWidths.min, align: 'left' });
-    xOffset += colWidths.min;
-
-    // Resaltar pH corte
+    // Resaltar pH de corte
     doc.fillColor(ph <= 4.50 ? '#DC2626' : '#0F172A')
       .font(ph <= 4.50 ? 'Helvetica-Bold' : 'Helvetica')
-      .text(ph.toFixed(2), xOffset, curY + 4, { width: colWidths.phObs, align: 'center' });
-    xOffset += colWidths.phObs;
+      .text(ph.toFixed(2), left + colWidths.min, curY + 5, { width: colWidths.phObs, align: 'center' });
 
-    doc.font('Helvetica').fillColor('#0F172A').text(temp.toFixed(1), xOffset, curY + 4, { width: colWidths.temp, align: 'center' });
-    xOffset += colWidths.temp;
-    doc.text(brix, xOffset, curY + 4, { width: colWidths.brix, align: 'center' });
-    xOffset += colWidths.brix;
-    doc.text(delta, xOffset, curY + 4, { width: colWidths.delta, align: 'center' });
-    xOffset += colWidths.delta;
-
-    doc.fillColor(ph <= 4.50 ? '#059669' : '#475569')
-      .text(fase, xOffset, curY + 4, { width: colWidths.estado, align: 'left' });
+    doc.font('Helvetica')
+      .fillColor('#0F172A')
+      .text(temp.toFixed(1), left + colWidths.min + colWidths.phObs, curY + 5, { width: colWidths.temp, align: 'center' });
 
     curY += rowHeight;
   });
 
-  doc.y = curY + 12;
+  doc.y = curY + 14;
 }
 
 /**
@@ -412,32 +396,38 @@ function dibujarTablaMediciones(doc, trial) {
  */
 function dibujarDiagnosticoReologico(doc, trial) {
   const left = MARGIN_2_5_CM;
+  const rawDiag = trial.diagnostico ||
+    'Fermentación efectuada bajo condiciones térmicas controladas. Formación óptima de gel ácido con viscosidad Brookfield en rango de consistencia comercial (~2600 mPa·s).';
+  const diag = limpiarTextoPDF(rawDiag) || 'Evaluación cinética completada bajo condiciones controladas de laboratorio ULEAM.';
 
-  // Si no cabe en la página actual, saltar
-  if (doc.y + 70 > PAGE_HEIGHT - MARGIN_2_5_CM - 30) {
+  doc.fontSize(8).font('Helvetica');
+  const textHeight = doc.heightOfString(diag, { width: CONTENT_WIDTH - 16 });
+  const boxHeight = Math.max(46, Math.ceil(textHeight) + 28);
+
+  // Si no cabe en la página actual antes del área de pie de página, saltar limpiamente
+  if (doc.y + boxHeight > PAGE_HEIGHT - MARGIN_2_5_CM - 20) {
     doc.addPage();
     dibujarEncabezadoInstitucional(doc);
-    doc.y += 10;
+    doc.y += 8;
   }
 
   const curY = doc.y;
-  doc.rect(left, curY, CONTENT_WIDTH, 48)
+  doc.rect(left, curY, CONTENT_WIDTH, boxHeight)
     .fillAndStroke('#F0FDF4', '#86EFAC');
 
   doc.fillColor('#166534').fontSize(8.5).font('Helvetica-Bold')
-    .text('DIAGNÓSTICO BIOQUÍMICO Y EVALUACIÓN REOLÓGICA (ULEAM):', left + 8, curY + 6);
+    .text('DIAGNÓSTICO BIOQUÍMICO Y EVALUACIÓN REOLÓGICA (ULEAM):', left + 8, curY + 7);
 
-  const diag = trial.diagnostico ||
-    'Fermentación efectuada bajo condiciones térmicas controladas. Formación óptima de gel ácido con viscosidad Brookfield en rango de consistencia comercial (~2600 mPa·s).';
+  doc.fillColor('#15803D').fontSize(8).font('Helvetica')
+    .text(diag, left + 8, curY + 20, { width: CONTENT_WIDTH - 16 });
 
-  doc.fillColor('#15803D').fontSize(7.5).font('Helvetica')
-    .text(diag, left + 8, curY + 18, { width: CONTENT_WIDTH - 16 });
-
-  doc.y = curY + 54;
+  doc.y = curY + boxHeight + 10;
 }
 
 /**
  * 6. Aplicar Pies de Página y Numeración Dinámica "Página X de Y"
+ * Desactiva temporalmente el margen inferior durante la escritura del pie para
+ * evitar que PDFKit cree páginas en blanco automáticas debajo del límite inferior.
  */
 function aplicarPiesDePagina(doc) {
   const range = doc.bufferedPageRange();
@@ -446,7 +436,10 @@ function aplicarPiesDePagina(doc) {
   for (let i = 0; i < totalPaginas; i++) {
     doc.switchToPage(i);
 
-    const footerY = PAGE_HEIGHT - MARGIN_2_5_CM + 8;
+    const prevBottomMargin = doc.page.margins.bottom;
+    doc.page.margins.bottom = 0;
+
+    const footerY = PAGE_HEIGHT - MARGIN_2_5_CM + 10;
     const left = MARGIN_2_5_CM;
 
     // Línea divisoria de pie de página
@@ -456,25 +449,28 @@ function aplicarPiesDePagina(doc) {
       .lineTo(left + CONTENT_WIDTH, footerY)
       .stroke();
 
-    // Leyenda de validación académica
+    // Leyenda de validación académica (1 línea nítida dentro del margen inferior)
     doc.fillColor('#94A3B8')
       .fontSize(7)
       .font('Helvetica')
       .text(
-        'Sistema PrediYogur • Cátedra de Química de Alimentos — ULEAM • Documento generado con fines de docencia e investigación.',
+        'Sistema PrediYogur • Cátedra de Química de Alimentos — ULEAM • Docencia e investigación.',
         left,
         footerY + 6,
-        { width: CONTENT_WIDTH - 70, align: 'left' }
+        { width: CONTENT_WIDTH - 75, align: 'left', lineBreak: false }
       );
 
     // Numeración de páginas "Página X de Y"
     doc.fillColor('#64748B')
       .fontSize(7.5)
       .font('Helvetica-Bold')
-      .text(`Página ${i + 1} de ${totalPaginas}`, left + CONTENT_WIDTH - 65, footerY + 6, {
-        width: 65,
+      .text(`Página ${i + 1} de ${totalPaginas}`, left + CONTENT_WIDTH - 70, footerY + 6, {
+        width: 70,
         align: 'right',
+        lineBreak: false,
       });
+
+    doc.page.margins.bottom = prevBottomMargin;
   }
 }
 

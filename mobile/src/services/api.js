@@ -5,24 +5,40 @@ import storage from '../utils/storage';
 export const API_URL_KEY = '@prediyogur_api_url';
 export const DEFAULT_HOST_IP = '192.168.0.109'; // IP local del servidor en la red Wi-Fi
 
+const ENV_API_URL =
+  typeof process !== 'undefined' && process.env
+    ? String(process.env.EXPO_PUBLIC_API_URL || process.env.REACT_APP_API_URL || '').trim().replace(/\/+$/, '')
+    : '';
+
+export const PRODUCTION_API_URL = ENV_API_URL
+  ? (ENV_API_URL.endsWith('/api') ? ENV_API_URL : `${ENV_API_URL}/api`)
+  : '';
+
 let activeBaseUrl = null;
 
 /**
- * Detección dinámica y configurable de la URL del Backend (Express en puerto 5000)
+ * Detección dinámica y configurable de la URL del Backend (Express / Serverless Vercel)
  */
 export const getBaseUrl = () => {
   if (activeBaseUrl) {
     return activeBaseUrl;
   }
   if (Platform.OS === 'web') {
-    if (typeof window !== 'undefined' && window.location.hostname && window.location.hostname !== 'localhost') {
-      return `http://${window.location.hostname}:5000/api`;
+    if (typeof window !== 'undefined' && window.location) {
+      const { protocol, hostname, port, origin } = window.location;
+      const devPorts = new Set(['5173', '8081', '19006', '3000']);
+      if (hostname && devPorts.has(String(port))) {
+        return `${protocol || 'http:'}//${hostname}:5000/api`;
+      }
+      if (origin && origin !== 'null') {
+        return `${origin}/api`;
+      }
     }
     return 'http://localhost:5000/api';
   }
   if (Platform.OS === 'android') {
-    // En Android móvil intenta la IP local Wi-Fi de la PC de desarrollo
-    return `http://${DEFAULT_HOST_IP}:5000/api`;
+    // En Android móvil usa la URL de producción si fue inyectada en build, o la IP local Wi-Fi de desarrollo
+    return PRODUCTION_API_URL || `http://${DEFAULT_HOST_IP}:5000/api`;
   }
   return 'http://localhost:5000/api';
 };
@@ -32,12 +48,12 @@ export const setCustomBaseUrl = async (newUrl) => {
     await storage.removeItem(API_URL_KEY);
     activeBaseUrl = null;
   } else {
-    let clean = newUrl.trim();
+    let clean = newUrl.trim().replace(/\/+$/, '');
     if (!clean.startsWith('http://') && !clean.startsWith('https://')) {
       clean = 'http://' + clean;
     }
     if (!clean.endsWith('/api')) {
-      clean = clean.replace(/\/+$/, '') + '/api';
+      clean = `${clean}/api`;
     }
     await storage.setItem(API_URL_KEY, clean);
     activeBaseUrl = clean;
@@ -61,7 +77,7 @@ export const DEFAULT_BASE_URL = getBaseUrl();
 
 const api = axios.create({
   baseURL: DEFAULT_BASE_URL,
-  timeout: 4000, // 4 segundos de timeout para respuesta ágil y conmutación rápida a modo autónomo
+  timeout: 12000, // 12 segundos para soportar consultas remotas (Neon/Cloud) en redes móviles
   headers: {
     'Content-Type': 'application/json',
   },

@@ -1,4 +1,4 @@
-import React, { useState, useContext, useEffect } from 'react';
+import React, { useState, useContext, useEffect, useRef } from 'react';
 import {
   Modal,
   StyleSheet,
@@ -11,11 +11,13 @@ import {
 } from 'react-native';
 import { AuthContext } from '../../context/AuthContext';
 import authService from '../../services/authService';
+import { scrollToTop } from '../../utils/scrollHelper';
 import ScientificIcon from './ScientificIcons';
 import theme from '../../styles/theme';
 
 export default function AuthModal({ visible, initialTab, onClose }) {
   const { user, userToken, login, logout } = useContext(AuthContext);
+  const modalScrollRef = useRef(null);
 
   // Determinar pestaña inicial según si está autenticado
   const defaultTab = initialTab || (userToken ? 'perfil' : 'login');
@@ -27,6 +29,10 @@ export default function AuthModal({ visible, initialTab, onClose }) {
   const [showLoginPassword, setShowLoginPassword] = useState(false);
   const [loginError, setLoginError] = useState('');
   const [loginLoading, setLoginLoading] = useState(false);
+  const [loginRememberOneClick, setLoginRememberOneClick] = useState(false);
+
+  // Perfiles recordados localmente en ESTE dispositivo (opt-in)
+  const [savedProfiles, setSavedProfiles] = useState([]);
 
   // Formulario Registro
   const [regNombre, setRegNombre] = useState('');
@@ -35,6 +41,7 @@ export default function AuthModal({ visible, initialTab, onClose }) {
   const [regPassword, setRegPassword] = useState('');
   const [regConfirmPassword, setRegConfirmPassword] = useState('');
   const [showRegPassword, setShowRegPassword] = useState(false);
+  const [regRememberOneClick, setRegRememberOneClick] = useState(false);
   const [regError, setRegError] = useState('');
   const [regSuccess, setRegSuccess] = useState('');
   const [regLoading, setRegLoading] = useState(false);
@@ -45,23 +52,30 @@ export default function AuthModal({ visible, initialTab, onClose }) {
       setLoginError('');
       setRegError('');
       setRegSuccess('');
+      authService.getSavedProfiles().then(setSavedProfiles).catch(() => {});
     }
   }, [visible, initialTab, userToken]);
 
-  // Cuentas rápidas de demostración de laboratorio
+  const handleRemoveSaved = async (email) => {
+    const actualizados = await authService.removeSavedProfile(email);
+    setSavedProfiles(actualizados);
+  };
+
+  // Acceso rápido con 1 clic para cuentas recordadas localmente
   const handleQuickLogin = (email, pass) => {
     setLoginEmail(email);
     setLoginPassword(pass);
     setLoginError('');
-    executeLogin(email, pass);
+    executeLogin(email, pass, true);
   };
 
-  const executeLogin = async (emailToUse, passwordToUse) => {
+  const executeLogin = async (emailToUse, passwordToUse, skipSaveFlag = false) => {
     const email = (emailToUse || loginEmail).trim();
     const pass = passwordToUse || loginPassword;
 
     if (!email || !pass) {
       setLoginError('⚠️ Ingrese su correo electrónico y contraseña.');
+      scrollToTop(modalScrollRef);
       return;
     }
 
@@ -71,15 +85,28 @@ export default function AuthModal({ visible, initialTab, onClose }) {
 
       const res = await authService.login(email, pass);
       if (res && res.data) {
+        if (!skipSaveFlag && loginRememberOneClick) {
+          const updated = await authService.saveRememberedProfile({
+            nombre: res.data.user?.nombre,
+            apellidos: res.data.user?.apellidos,
+            username: res.data.user?.username,
+            email: res.data.user?.email || email,
+            rol: res.data.user?.rol || 'investigador',
+            password: pass,
+          });
+          setSavedProfiles(updated);
+        }
         await login(res.data.token, res.data.user);
         if (onClose) onClose();
       } else {
         setLoginError('⚠️ ' + (res?.message || 'Error al iniciar sesión.'));
+        scrollToTop(modalScrollRef);
       }
     } catch (err) {
       console.warn('[AuthModal] Error login:', err);
       const msg = err.response?.data?.message || 'Credenciales inválidas o servidor no disponible.';
       setLoginError('⚠️ ' + msg);
+      scrollToTop(modalScrollRef);
     } finally {
       setLoginLoading(false);
     }
@@ -96,22 +123,26 @@ export default function AuthModal({ visible, initialTab, onClose }) {
 
     if (!nombre || nombre.length < 2) {
       setRegError('⚠️ El nombre completo debe tener al menos 2 caracteres.');
+      scrollToTop(modalScrollRef);
       return;
     }
 
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     if (!emailRegex.test(email)) {
       setRegError('⚠️ Ingrese un correo electrónico válido (ej: usuario@uleam.edu.ec).');
+      scrollToTop(modalScrollRef);
       return;
     }
 
     if (password.length < 6) {
       setRegError('⚠️ La contraseña debe tener al menos 6 caracteres.');
+      scrollToTop(modalScrollRef);
       return;
     }
 
     if (password !== confirm) {
       setRegError('⚠️ Las contraseñas no coinciden.');
+      scrollToTop(modalScrollRef);
       return;
     }
 
@@ -119,6 +150,7 @@ export default function AuthModal({ visible, initialTab, onClose }) {
       setRegLoading(true);
       const res = await authService.register({
         nombre,
+        nombres: nombre,
         email,
         password,
         confirmPassword: confirm,
@@ -127,18 +159,32 @@ export default function AuthModal({ visible, initialTab, onClose }) {
       });
 
       if (res && res.data) {
+        if (regRememberOneClick) {
+          const updated = await authService.saveRememberedProfile({
+            nombre: res.data.user?.nombre || nombre,
+            apellidos: res.data.user?.apellidos || '',
+            username: res.data.user?.username || '',
+            email: res.data.user?.email || email,
+            rol: res.data.user?.rol || regRol,
+            password,
+          });
+          setSavedProfiles(updated);
+        }
         setRegSuccess('¡Cuenta creada exitosamente! Conectando...');
+        scrollToTop(modalScrollRef);
         await login(res.data.token, res.data.user);
         setTimeout(() => {
           if (onClose) onClose();
         }, 600);
       } else {
         setRegError('⚠️ ' + (res?.message || 'Error al registrar cuenta.'));
+        scrollToTop(modalScrollRef);
       }
     } catch (err) {
       console.warn('[AuthModal] Error registro:', err);
       const msg = err.response?.data?.message || 'No fue posible registrar la cuenta.';
       setRegError('⚠️ ' + msg);
+      scrollToTop(modalScrollRef);
     } finally {
       setRegLoading(false);
     }
@@ -233,7 +279,7 @@ export default function AuthModal({ visible, initialTab, onClose }) {
             </Pressable>
           </View>
 
-          <ScrollView style={styles.modalBody} showsVerticalScrollIndicator={false}>
+          <ScrollView ref={modalScrollRef} style={styles.modalBody} showsVerticalScrollIndicator={false}>
             {/* ================= PANEL 0: MI PERFIL (SI ESTÁ AUTENTICADO) ================= */}
             {tab === 'perfil' && userToken && user && (
               <View style={styles.tabContent}>
@@ -269,7 +315,7 @@ export default function AuthModal({ visible, initialTab, onClose }) {
                     </Text>
                     <Text style={styles.isolationNoticeText}>
                       Tus cinéticas de fermentación, lecturas de pH y simulaciones "What-If" se
-                      almacenan vinculadas a tu identificador en la base SQLite local de la plataforma.
+                      almacenan vinculadas a tu cuenta y sincronizadas entre la web y la app móvil.
                     </Text>
                   </View>
 
@@ -299,52 +345,44 @@ export default function AuthModal({ visible, initialTab, onClose }) {
             {/* ================= PANEL 1: INICIAR SESIÓN / CAMBIAR CUENTA ================= */}
             {tab === 'login' && (
               <View style={styles.tabContent}>
-                {/* Cuentas de Acceso Rápido para Pruebas del Laboratorio */}
-                <View style={styles.quickAccountsCard}>
-                  <View style={styles.qaHeaderRow}>
-                    <ScientificIcon name="spark" size={14} color="#0369A1" style={{ marginRight: 6 }} />
-                    <Text style={styles.quickAccountsTitle}>
-                      Cuentas Rápidas de Laboratorio (1-Clic):
-                    </Text>
+                {/* Cuentas Recordadas Localmente (Solo en ESTE dispositivo, con opt-in del usuario) */}
+                {savedProfiles.length > 0 && (
+                  <View style={styles.quickAccountsCard}>
+                    <View style={styles.qaHeaderRow}>
+                      <ScientificIcon name="spark" size={14} color="#0369A1" style={{ marginRight: 6 }} />
+                      <Text style={styles.quickAccountsTitle}>
+                        Cuentas recordadas en este dispositivo (1-Clic):
+                      </Text>
+                    </View>
+                    <View style={styles.quickChipsRow}>
+                      {savedProfiles.map((prof) => (
+                        <View key={prof.email} style={styles.savedChipRow}>
+                          <Pressable
+                            style={[styles.quickChip, { flex: 1 }]}
+                            onPress={() => handleQuickLogin(prof.email, prof.password)}
+                          >
+                            <ScientificIcon name="user" size={14} color="#0369A1" style={{ marginRight: 6 }} />
+                            <View style={{ flex: 1 }}>
+                              <Text style={styles.quickChipText} numberOfLines={1}>
+                                {prof.nombre || prof.email}
+                              </Text>
+                              <Text style={styles.savedChipSub} numberOfLines={1}>
+                                {prof.email}
+                              </Text>
+                            </View>
+                          </Pressable>
+                          <Pressable
+                            style={styles.removeSavedBtn}
+                            onPress={() => handleRemoveSaved(prof.email)}
+                            accessibilityLabel={`Olvidar cuenta ${prof.email}`}
+                          >
+                            <Text style={styles.removeSavedText}>✕</Text>
+                          </Pressable>
+                        </View>
+                      ))}
+                    </View>
                   </View>
-                  <View style={styles.quickChipsRow}>
-                    <Pressable
-                      style={styles.quickChip}
-                      onPress={() =>
-                        handleQuickLogin('dr.santacruz@uleam.edu.ec', 'santacruz2026')
-                      }
-                    >
-                      <ScientificIcon name="microscope" size={14} color="#0369A1" style={{ marginRight: 6 }} />
-                      <Text style={styles.quickChipText}>
-                        Dr. Stalin Santacruz (Docente / Inv.)
-                      </Text>
-                    </Pressable>
-
-                    <Pressable
-                      style={styles.quickChip}
-                      onPress={() =>
-                        handleQuickLogin('carlos.delgado@uleam.edu.ec', 'carlos2026')
-                      }
-                    >
-                      <ScientificIcon name="user" size={14} color="#0369A1" style={{ marginRight: 6 }} />
-                      <Text style={styles.quickChipText}>
-                        Carlos Delgado (Investigador Titular)
-                      </Text>
-                    </Pressable>
-
-                    <Pressable
-                      style={styles.quickChip}
-                      onPress={() =>
-                        handleQuickLogin('estudiante@uleam.edu.ec', 'estudiante2026')
-                      }
-                    >
-                      <ScientificIcon name="dna" size={14} color="#0369A1" style={{ marginRight: 6 }} />
-                      <Text style={styles.quickChipText}>
-                        Estudiante ULEAM (Tesista)
-                      </Text>
-                    </Pressable>
-                  </View>
-                </View>
+                )}
 
                 {/* Banner de error */}
                 {loginError ? (
@@ -355,7 +393,7 @@ export default function AuthModal({ visible, initialTab, onClose }) {
 
                 {/* Formulario */}
                 <View style={styles.inputGroup}>
-                  <Text style={styles.inputLabel}>Correo electrónico institucional</Text>
+                  <Text style={styles.inputLabel}>Correo electrónico institucional o usuario</Text>
                   <TextInput
                     style={styles.textInput}
                     placeholder="usuario@uleam.edu.ec"
@@ -385,6 +423,18 @@ export default function AuthModal({ visible, initialTab, onClose }) {
                     onChangeText={setLoginPassword}
                   />
                 </View>
+
+                <Pressable
+                  style={styles.oneClickRow}
+                  onPress={() => setLoginRememberOneClick(!loginRememberOneClick)}
+                >
+                  <View style={[styles.oneClickBox, loginRememberOneClick && styles.oneClickBoxActive]}>
+                    {loginRememberOneClick ? <ScientificIcon name="check" size={11} color="#FFFFFF" /> : null}
+                  </View>
+                  <Text style={styles.oneClickLabel}>
+                    Recordar para iniciar con un solo clic en este dispositivo
+                  </Text>
+                </Pressable>
 
                 <Pressable
                   style={[styles.submitBtn, styles.submitBtnLogin, loginLoading && styles.btnDisabled]}
@@ -501,6 +551,18 @@ export default function AuthModal({ visible, initialTab, onClose }) {
                     onChangeText={setRegConfirmPassword}
                   />
                 </View>
+
+                <Pressable
+                  style={styles.oneClickRow}
+                  onPress={() => setRegRememberOneClick(!regRememberOneClick)}
+                >
+                  <View style={[styles.oneClickBox, regRememberOneClick && styles.oneClickBoxActive]}>
+                    {regRememberOneClick ? <ScientificIcon name="check" size={11} color="#FFFFFF" /> : null}
+                  </View>
+                  <Text style={styles.oneClickLabel}>
+                    Recordar para iniciar con un solo clic en este dispositivo
+                  </Text>
+                </Pressable>
 
                 <Pressable
                   style={[styles.submitBtn, styles.submitBtnReg, regLoading && styles.btnDisabled]}
@@ -840,5 +902,56 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 14,
     fontWeight: '800',
+  },
+  savedChipRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  savedChipSub: {
+    fontSize: 10.5,
+    color: '#475569',
+  },
+  removeSavedBtn: {
+    width: 28,
+    height: 32,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: '#FCA5A5',
+    backgroundColor: '#FEF2F2',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  removeSavedText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#B91C1C',
+  },
+  oneClickRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 2,
+    marginBottom: 8,
+  },
+  oneClickBox: {
+    width: 17,
+    height: 17,
+    borderRadius: 4,
+    borderWidth: 1.5,
+    borderColor: '#94A3B8',
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 8,
+  },
+  oneClickBoxActive: {
+    backgroundColor: '#0284C7',
+    borderColor: '#0284C7',
+  },
+  oneClickLabel: {
+    flex: 1,
+    fontSize: 11.5,
+    color: '#334155',
+    fontWeight: '600',
   },
 });

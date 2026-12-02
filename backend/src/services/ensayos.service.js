@@ -90,27 +90,22 @@ function crearNuevoEnsayo(body, usuarioAuth = null) {
 
   const params = validacion.parametrosSaneados;
   const loteId = String(body.lote_id || body.loteId || 'LOTE-EXP-' + Date.now()).trim();
-  const ultimoUsuario = obtenerUltimoUsuarioActivoSQLite();
   const investigador = String(
     body.investigador ||
     (usuarioAuth && usuarioAuth.nombre) ||
-    (ultimoUsuario && `${ultimoUsuario.nombre} ${ultimoUsuario.apellidos || ''}`.trim()) ||
     'Lab. Química de Alimentos — ULEAM'
   ).trim();
 
-  let usuarioEmail = (body.usuario_email || (usuarioAuth && usuarioAuth.email) || '').trim().toLowerCase();
-  let usuarioId = body.usuario_id || (usuarioAuth && usuarioAuth.id) || null;
+  let usuarioEmail = ((usuarioAuth && usuarioAuth.email) || body.usuario_email || '').trim().toLowerCase();
+  let usuarioId = (usuarioAuth && usuarioAuth.id) || body.usuario_id || null;
 
   if (!usuarioEmail) {
     if (investigador.toLowerCase().includes('santacruz')) {
       usuarioEmail = 'dr.santacruz@uleam.edu.ec';
       usuarioId = 1;
-    } else if (ultimoUsuario && ultimoUsuario.correo) {
-      usuarioEmail = ultimoUsuario.correo.toLowerCase();
-      usuarioId = ultimoUsuario.id;
     } else {
-      usuarioEmail = 'carlos.delgado@uleam.edu.ec';
-      usuarioId = 2;
+      usuarioEmail = 'laboratorio@uleam.edu.ec';
+      usuarioId = null;
     }
   }
 
@@ -146,6 +141,10 @@ function crearNuevoEnsayo(body, usuarioAuth = null) {
     },
   ];
 
+  const azucarDetalle = params.cantidadAzucarG !== null && params.cantidadAzucarG !== undefined
+    ? ` | Azúcar: ${params.tipoAzucar} (${params.cantidadAzucarG} g)`
+    : (params.tipoAzucar ? ` | Azúcar: ${params.tipoAzucar}` : '');
+
   const trial = guardarEnsayoLaboratorio({
     lote_id: loteId,
     investigador,
@@ -153,6 +152,7 @@ function crearNuevoEnsayo(body, usuarioAuth = null) {
     usuario_id: usuarioId,
     tipo_sustrato: params.tipoSustrato,
     tipo_azucar: params.tipoAzucar,
+    cantidad_azucar_g: params.cantidadAzucarG,
     temperatura_c: params.temperaturaC,
     masa_inoculo_g: params.masaInoculoG,
     volumen_ml: params.volumenMl,
@@ -164,7 +164,7 @@ function crearNuevoEnsayo(body, usuarioAuth = null) {
     diferencia_minutos: 0,
     estado: 'EN_CURSO',
     lecturas: initialLecturas,
-    diagnostico: visco.diagnostico,
+    diagnostico: `${visco.diagnostico}${azucarDetalle}`,
   });
 
   guardarPrediccion({
@@ -221,8 +221,8 @@ function agregarLectura(loteId, lecturaData) {
     error.errorCode = 'VALIDATION_ERROR';
     throw error;
   }
-  if (isNaN(ph) || ph < 3.8 || ph > 7.2) {
-    const error = new Error('El pH medido debe encontrarse dentro del rango biológico [3.80 - 7.20].');
+  if (isNaN(ph) || ph < 3.8 || ph > 7.8) {
+    const error = new Error('El pH medido debe encontrarse dentro del rango biológico [3.80 - 7.80].');
     error.statusCode = 400;
     error.errorCode = 'VALIDATION_ERROR';
     throw error;

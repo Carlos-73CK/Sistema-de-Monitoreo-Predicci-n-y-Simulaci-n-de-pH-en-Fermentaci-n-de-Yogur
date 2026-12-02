@@ -1,13 +1,17 @@
 {
   "name": "prediyogur-workspace",
-  "version": "1.0.0",
+  "version": "1.6.0",
   "description": "Monorepo / Espacio de trabajo del Sistema PrediYogur - Cátedra de Química de Alimentos (ULEAM)",
+  "engines": {
+    "node": "22.x"
+  },
   "scripts": {
     "db:init": "node backend/scripts/initDb.js",
     "dev:backend": "npm --prefix backend run dev",
     "start:backend": "npm --prefix backend start",
     "dev:web": "npm --prefix mobile run web",
-    "build:web": "npm --prefix mobile run build:web && node -e \"const fs=require('fs'); fs.cpSync('mobile/dist', 'backend/src/public', {recursive:true}); console.log('✔ React Native Web copiado a backend/src/public');\"",
+    "build": "npm run build:web",
+    "build:web": "npm --prefix mobile run build:web && node -e \"const fs=require('fs'); if(fs.existsSync('backend/src/public')) fs.rmSync('backend/src/public',{recursive:true,force:true}); fs.cpSync('mobile/dist', 'backend/src/public', {recursive:true}); console.log('✔ React Native Web copiado a backend/src/public');\"",
     "dev:mobile": "npm --prefix mobile start",
     "android": "npm --prefix mobile run android",
     "build:apk": "npm --prefix mobile run build:apk",

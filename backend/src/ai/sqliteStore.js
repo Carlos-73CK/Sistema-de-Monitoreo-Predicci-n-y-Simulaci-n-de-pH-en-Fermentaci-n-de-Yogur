@@ -9,14 +9,31 @@
  */
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { DatabaseSync } = require('node:sqlite');
 const bcrypt = require('bcryptjs');
 
-// Asegurar existencia del directorio backend/data
-const dataDir = path.resolve(__dirname, '../../data');
-if (!fs.existsSync(dataDir)) {
-  fs.mkdirSync(dataDir, { recursive: true });
+// En Vercel / Serverless el sistema de archivos del código es de solo lectura; usar os.tmpdir() (/tmp)
+const isServerlessRuntime = Boolean(
+  process.env.VERCEL ||
+  process.env.NOW_REGION ||
+  process.env.AWS_LAMBDA_FUNCTION_NAME
+);
+const defaultDataDir = path.resolve(__dirname, '../../data');
+let dataDir = isServerlessRuntime ? path.join(os.tmpdir(), 'prediyogur_data') : defaultDataDir;
+try {
+  if (!fs.existsSync(dataDir)) {
+    fs.mkdirSync(dataDir, { recursive: true });
+  }
+  const probePath = path.join(dataDir, '.write_probe');
+  fs.writeFileSync(probePath, 'ok');
+  fs.unlinkSync(probePath);
+} catch (_) {
+  dataDir = path.join(os.tmpdir(), 'prediyogur_data');
+  if (!fs.existsSync(dataDir)) {
+    fs.mkdirSync(dataDir, { recursive: true });
+  }
 }
 
 const sqliteFilePath = path.join(dataDir, 'prediyogur_local.sqlite');
@@ -137,7 +154,7 @@ try {
   db.exec(`ALTER TABLE ensayos_laboratorio ADD COLUMN usuario_id INTEGER DEFAULT 1`);
 } catch (e) {}
 try {
-  db.exec(`ALTER TABLE ensayos_laboratorio ADD COLUMN usuario_email TEXT DEFAULT 'carlos.delgado@uleam.edu.ec'`);
+  db.exec(`ALTER TABLE ensayos_laboratorio ADD COLUMN usuario_email TEXT DEFAULT 'laboratorio@uleam.edu.ec'`);
 } catch (e) {}
 try {
   db.exec(`ALTER TABLE ensayos_laboratorio ADD COLUMN viscosidad_final REAL DEFAULT NULL`);
@@ -369,9 +386,11 @@ function guardarPrediccion(p) {
     creado_en: creadoEn,
   };
 
-  sincronizarPrediccionANeon(predGuardada).catch((err) => {
-    console.warn('[SQLite->Neon] Aviso al sincronizar predicción:', err.message);
-  });
+  rastrearSyncNeon(
+    sincronizarPrediccionANeon(predGuardada).catch((err) => {
+      console.warn('[SQLite->Neon] Aviso al sincronizar predicción:', err.message);
+    })
+  );
 
   registrarAuditoriaSQLite({
     usuarioEmail: p.usuario_email || p.usuarioEmail || null,
@@ -408,7 +427,7 @@ function listarPredicciones(limite = 50) {
  * Registra nuevas lecturas reales de un lote completado para aprendizaje continuo
  * @param {Array<Object>} muestras
  */
-function insertarMuestrasFeedback(muestras) {
+function insertarMuestrasFeedback(muestras, usuarioAuth = null) {
   if (!Array.isArray(muestras) || muestras.length === 0) return 0;
 
   const insert = db.prepare(`
@@ -465,10 +484,21 @@ function insertarMuestrasFeedback(muestras) {
 
   if (contador > 0) {
     const primerLote = String(muestras[0]?.loteId || muestras[0]?.lote_id || 'LOTE-FEEDBACK').trim();
-    sincronizarFeedbackANeon(muestras).catch((err) => {
-      console.warn('[SQLite->Neon] Aviso al sincronizar feedback:', err.message);
-    });
+    const muestrasConUsuario = usuarioAuth
+      ? muestras.map((m) => ({
+          ...m,
+          usuario_email: m.usuario_email || m.usuarioEmail || usuarioAuth.email || null,
+          usuario_id: m.usuario_id || m.usuarioId || usuarioAuth.id || null,
+        }))
+      : muestras;
+    rastrearSyncNeon(
+      sincronizarFeedbackANeon(muestrasConUsuario).catch((err) => {
+        console.warn('[SQLite->Neon] Aviso al sincronizar feedback:', err.message);
+      })
+    );
     registrarAuditoriaSQLite({
+      usuarioId: usuarioAuth?.id || muestras[0]?.usuario_id || null,
+      usuarioEmail: usuarioAuth?.email || muestras[0]?.usuario_email || null,
       accion: 'REGISTRAR_FEEDBACK',
       entidadAfectada: 'dataset_retroalimentacion',
       registroAfectadoId: primerLote,
@@ -523,8 +553,10 @@ function contarFeedback() {
 function guardarEnsayoLaboratorio(e) {
   const loteId = String(e.lote_id || e.loteId || 'LOTE-EXP-' + Date.now()).trim();
   const investigador = String(e.investigador || 'Lab. Química de Alimentos — ULEAM').trim();
-  const usuarioEmail = String(e.usuario_email || e.usuarioEmail || 'carlos.delgado@uleam.edu.ec').trim().toLowerCase();
-  const usuarioId = Number(e.usuario_id || e.usuarioId || 1);
+  const usuarioEmail = String(e.usuario_email || e.usuarioEmail || 'laboratorio@uleam.edu.ec').trim().toLowerCase();
+  const usuarioId = e.usuario_id !== undefined && e.usuario_id !== null
+    ? e.usuario_id
+    : (e.usuarioId !== undefined && e.usuarioId !== null ? e.usuarioId : null);
   const tipoSustrato = e.tipoSustrato || e.tipo_sustrato || 'vaca';
   const tipoAzucar = e.tipoAzucar || e.tipo_azucar || 'sacarosa';
   const tempC = Number(e.temperaturaC || e.temperatura_c || 42.0);
@@ -671,7 +703,7 @@ function listarEnsayosLaboratorio(limite = 100, filtroUsuarioEmail = null) {
       lote_id: r.lote_id,
       investigador: r.investigador,
       usuario_id: r.usuario_id || 1,
-      usuario_email: r.usuario_email || 'carlos.delgado@uleam.edu.ec',
+      usuario_email: r.usuario_email || 'laboratorio@uleam.edu.ec',
       tipo_sustrato: r.tipo_sustrato,
       tipo_azucar: r.tipo_azucar,
       temperatura_c: r.temperatura_c,
@@ -719,7 +751,7 @@ function obtenerEnsayoLaboratorio(loteId) {
     lote_id: r.lote_id,
     investigador: r.investigador,
     usuario_id: r.usuario_id || 1,
-    usuario_email: r.usuario_email || 'carlos.delgado@uleam.edu.ec',
+    usuario_email: r.usuario_email || 'laboratorio@uleam.edu.ec',
     tipo_sustrato: r.tipo_sustrato,
     tipo_azucar: r.tipo_azucar,
     temperatura_c: r.temperatura_c,
@@ -921,14 +953,44 @@ function crearUsuarioSQLite(nombreOData, correoLegacy, contrasenaHashLegacy, rol
   const cleanUsername = String(username).trim().toLowerCase();
   const cleanCorreo = String(correo).trim().toLowerCase();
   const cleanRol = String(rol).trim().toLowerCase();
+  const intentosFallidos = Number(nombreOData?.intentos_fallidos || 0);
+  const bloqueadoHasta = nombreOData?.bloqueado_hasta ? String(nombreOData.bloqueado_hasta) : null;
+  const resetToken = nombreOData?.reset_token ? String(nombreOData.reset_token) : null;
+  const resetTokenExpira = nombreOData?.reset_token_expira ? String(nombreOData.reset_token_expira) : null;
 
-  const info = db.prepare(`
-    INSERT INTO usuarios (nombre, apellidos, username, correo, contrasena, rol, creado_en)
-    VALUES (?, ?, ?, LOWER(?), ?, ?, ?)
-  `).run(cleanNombre, cleanApellidos, cleanUsername, cleanCorreo, contrasenaHash, cleanRol, now);
+  db.prepare(`
+    INSERT INTO usuarios (
+      nombre, apellidos, username, correo, contrasena, rol,
+      intentos_fallidos, bloqueado_hasta, reset_token, reset_token_expira, creado_en
+    )
+    VALUES (?, ?, ?, LOWER(?), ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(correo) DO UPDATE SET
+      nombre = excluded.nombre,
+      apellidos = excluded.apellidos,
+      username = COALESCE(NULLIF(excluded.username, ''), usuarios.username),
+      contrasena = excluded.contrasena,
+      rol = excluded.rol,
+      intentos_fallidos = COALESCE(excluded.intentos_fallidos, usuarios.intentos_fallidos),
+      bloqueado_hasta = excluded.bloqueado_hasta,
+      reset_token = excluded.reset_token,
+      reset_token_expira = excluded.reset_token_expira
+  `).run(
+    cleanNombre,
+    cleanApellidos,
+    cleanUsername,
+    cleanCorreo,
+    contrasenaHash,
+    cleanRol,
+    intentosFallidos,
+    bloqueadoHasta,
+    resetToken,
+    resetTokenExpira,
+    now
+  );
 
+  const row = db.prepare(`SELECT * FROM usuarios WHERE LOWER(correo) = LOWER(?)`).get(cleanCorreo);
   return {
-    id: info.lastInsertRowid,
+    id: row ? row.id : null,
     nombre: cleanNombre,
     apellidos: cleanApellidos,
     username: cleanUsername,
@@ -936,7 +998,11 @@ function crearUsuarioSQLite(nombreOData, correoLegacy, contrasenaHashLegacy, rol
     correo: cleanCorreo,
     rol: cleanRol,
     activo: 1,
-    created_at: now,
+    intentos_fallidos: intentosFallidos,
+    bloqueado_hasta: bloqueadoHasta,
+    reset_token: resetToken,
+    reset_token_expira: resetTokenExpira,
+    created_at: row ? row.creado_en : now,
   };
 }
 
@@ -1204,7 +1270,7 @@ function registrarAuditoriaSQLite({
       fecha_evento: fechaEvento,
     };
 
-    sincronizarAuditoriaANeon(auditEntry).catch(() => {});
+    rastrearSyncNeon(sincronizarAuditoriaANeon(auditEntry).catch(() => {}));
 
     return auditEntry;
   } catch (e) {
@@ -1294,14 +1360,15 @@ async function resolverUsuarioUuidNeon(pool, { usuarioEmail, usuarioId, investig
     if (r.rowCount > 0) return r.rows[0];
   }
 
-  // 1. Si el email es de un usuario específico (distinto del fallback genérico), buscar por email exacto
+  // 1. Si existe un correo explícito de cuenta real, respetarlo siempre sin reasignarlo a otro usuario
   const emailClean = usuarioEmail ? String(usuarioEmail).trim().toLowerCase() : '';
-  if (emailClean && emailClean !== 'carlos.delgado@uleam.edu.ec') {
+  if (emailClean && emailClean !== 'laboratorio@uleam.edu.ec') {
     const r = await pool.query(
       `SELECT id, email FROM usuarios WHERE LOWER(email) = LOWER($1) LIMIT 1`,
       [emailClean]
     );
     if (r.rowCount > 0) return r.rows[0];
+    return { id: null, email: emailClean };
   }
 
   // 2. Si el nombre del investigador coincide con un usuario real en Neon (preferir cuentas creadas recientemente)
@@ -1394,8 +1461,8 @@ async function sincronizarEnsayoANeon(trial) {
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, 'sqlite_local')
      ON CONFLICT (codigo) DO UPDATE SET
        sqlite_id = COALESCE(EXCLUDED.sqlite_id, ensayos.sqlite_id),
-       usuario_id = EXCLUDED.usuario_id,
-       usuario_email = EXCLUDED.usuario_email,
+       usuario_id = COALESCE(EXCLUDED.usuario_id, ensayos.usuario_id),
+       usuario_email = COALESCE(EXCLUDED.usuario_email, ensayos.usuario_email),
        investigador = EXCLUDED.investigador,
        tipo_sustrato = EXCLUDED.tipo_sustrato,
        tipo_azucar = EXCLUDED.tipo_azucar,
@@ -1413,7 +1480,7 @@ async function sincronizarEnsayoANeon(trial) {
        updated_at = CURRENT_TIMESTAMP
      RETURNING id`,
     [
-      trial.id || null,
+      isServerlessRuntime ? null : (trial.id || null),
       trial.lote_id,
       trial.lote_id,
       userNeon.id,
@@ -1488,7 +1555,7 @@ async function sincronizarPrediccionANeon(p) {
     usuarioUuid = u.id;
   }
 
-  const sqliteId = p.id ? Number(p.id) : null;
+  const sqliteId = !isServerlessRuntime && p.id ? Number(p.id) : null;
   await pool.query(
     `INSERT INTO predicciones (
        sqlite_id, ensayo_id, lote_codigo, usuario_id, investigador,
@@ -1687,6 +1754,38 @@ async function sincronizarTodoANeon() {
   }
 }
 
+var pendingNeonSyncs;
+
+function getPendingNeonSyncs() {
+  if (!pendingNeonSyncs) pendingNeonSyncs = new Set();
+  return pendingNeonSyncs;
+}
+
+/**
+ * Registra una promesa de sincronización en segundo plano para esperarla antes de finalizar respuestas serverless
+ */
+function rastrearSyncNeon(promise) {
+  if (!promise || typeof promise.then !== 'function') return promise;
+  const set = getPendingNeonSyncs();
+  set.add(promise);
+  const limpiar = () => set.delete(promise);
+  promise.then(limpiar, limpiar);
+  return promise;
+}
+
+/**
+ * Espera la finalización de sincronizaciones pendientes con Neon PostgreSQL (evita pérdida en Vercel Lambda)
+ */
+async function esperarSincronizacionesNeon(timeoutMs = 8000) {
+  const set = getPendingNeonSyncs();
+  if (set.size === 0) return;
+  const snapshot = Array.from(set);
+  await Promise.race([
+    Promise.allSettled(snapshot),
+    new Promise((resolve) => setTimeout(resolve, timeoutMs)),
+  ]);
+}
+
 module.exports = {
   db,
   sqliteFilePath,
@@ -1724,4 +1823,5 @@ module.exports = {
   sincronizarPrediccionANeon,
   sincronizarFeedbackANeon,
   sincronizarTodoANeon,
+  esperarSincronizacionesNeon,
 };

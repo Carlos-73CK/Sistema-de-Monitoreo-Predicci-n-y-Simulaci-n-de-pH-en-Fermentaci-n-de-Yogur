@@ -33,6 +33,10 @@ const swaggerDocument = {
   },
   servers: [
     {
+      url: '/',
+      description: 'Servidor Actual (Producción Vercel / Local)',
+    },
+    {
       url: 'http://localhost:5000',
       description: 'Servidor Local de Desarrollo (Node.js + Express)',
     },

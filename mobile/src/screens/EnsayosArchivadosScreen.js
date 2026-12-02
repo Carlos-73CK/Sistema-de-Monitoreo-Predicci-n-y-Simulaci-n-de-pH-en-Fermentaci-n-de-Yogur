@@ -20,7 +20,7 @@ import api from '../services/api';
 import ScientificIcon from '../components/common/ScientificIcons';
 import theme from '../styles/theme';
 
-export default function EnsayosArchivadosScreen({ navigation }) {
+export default function EnsayosArchivadosScreen({ route, navigation }) {
   const { user } = useContext(AuthContext);
 
   const [filtroModo, setFiltroModo] = useState('mis_muestras'); // 'mis_muestras' | 'todos'
@@ -54,6 +54,14 @@ export default function EnsayosArchivadosScreen({ navigation }) {
     cargarEnsayos();
   }, [cargarEnsayos]);
 
+  // Refrescar lista de ensayos al recibir foco (por ejemplo tras crear un lote nuevo)
+  useEffect(() => {
+    const unsubscribe = navigation?.addListener?.('focus', () => {
+      cargarEnsayos();
+    });
+    return unsubscribe;
+  }, [navigation, cargarEnsayos]);
+
   // Filtrado reactivo por término de búsqueda
   const ensayosFiltrados = ensayos.filter((e) => {
     const term = busqueda.trim().toLowerCase();
@@ -65,7 +73,7 @@ export default function EnsayosArchivadosScreen({ navigation }) {
   });
 
   const handleEliminarEnsayo = (loteId) => {
-    const confirmMessage = `¿Estás seguro de eliminar el lote ${loteId} de SQLite? Esta acción no se puede deshacer.`;
+    const confirmMessage = `¿Estás seguro de eliminar el lote ${loteId}? Esta acción no se puede deshacer.`;
 
     if (Platform.OS === 'web') {
       if (window.confirm(confirmMessage)) {
@@ -89,7 +97,12 @@ export default function EnsayosArchivadosScreen({ navigation }) {
       cargarEnsayos();
     } catch (err) {
       console.error('Error al eliminar lote:', err);
-      Alert.alert('Error', 'No fue posible eliminar el lote seleccionado.');
+      const msg = err?.response?.data?.message || 'No fue posible eliminar el lote seleccionado.';
+      if (Platform.OS === 'web') {
+        window.alert(msg);
+      } else {
+        Alert.alert('Acceso Denegado', msg);
+      }
     }
   };
 
@@ -99,8 +112,13 @@ export default function EnsayosArchivadosScreen({ navigation }) {
       const itemSeleccionado = ensayos.find((e) => e.lote_id === loteId);
 
       if (formato === 'pdf') {
-        // Si el lote existe localmente, intentar sincronizar metadatos y lecturas al servidor para el PDF
-        if (itemSeleccionado) {
+        // Solo pre-sincronizar si el lote pertenece al usuario autenticado y no es de referencia ULEAM
+        const userEmailNorm = String(user?.email || '').trim().toLowerCase();
+        const ownerEmailNorm = String(itemSeleccionado?.usuario_email || '').trim().toLowerCase();
+        const esRef = Boolean(itemSeleccionado?.es_referencia_cientifica) || String(loteId || '').startsWith('LOTE-CHV-00');
+        const esPropioLocal = Boolean(itemSeleccionado && userEmailNorm && ownerEmailNorm === userEmailNorm && !esRef);
+
+        if (esPropioLocal) {
           try {
             await api.post('/ai/trials', {
               lote_id: itemSeleccionado.lote_id,
@@ -232,10 +250,57 @@ export default function EnsayosArchivadosScreen({ navigation }) {
           {/* Encabezado Institucional con Retorno */}
           <ScreenHeader
             title="Ensayos & Lotes Archivados"
-            subtitle="Persistencia garantizada en SQLite con trazabilidad y aislamiento de muestras por investigador."
+            subtitle="Persistencia garantizada con trazabilidad y aislamiento de muestras por investigador."
             icon="archive"
             navigation={navigation}
           />
+
+          {/* Banner de Lote Recién Creado */}
+          {route?.params?.loteCreado && (
+            <View style={styles.bannerLoteCreado}>
+              <View style={styles.bannerLoteHeader}>
+                <View style={styles.bannerBadge}>
+                  <Text style={styles.bannerBadgeText}>✓ LOTE REGISTRADO</Text>
+                </View>
+                <Text style={styles.bannerTitle}>¡Lote Creado Correctamente!</Text>
+              </View>
+              <Text style={styles.bannerText}>
+                El lote <Text style={styles.bannerBold}>{route.params.loteCreado}</Text> se ha guardado exitosamente y ya está disponible en tu perfil.
+              </Text>
+              <View style={styles.bannerActions}>
+                <Pressable
+                  style={styles.btnBannerMonitor}
+                  onPress={() => navigation.navigate('Monitoreo', { loteId: route.params.loteCreado })}
+                >
+                  <ScientificIcon name="pulse" size={13} color="#FFFFFF" style={{ marginRight: 6 }} />
+                  <Text style={styles.btnBannerMonitorText}>⏱️ Abrir en Monitoreo en Vivo</Text>
+                </Pressable>
+                <Pressable
+                  style={styles.btnBannerNuevo}
+                  onPress={() => navigation.navigate('NuevoEnsayo')}
+                >
+                  <ScientificIcon name="plus" size={13} color="#0284C7" style={{ marginRight: 6 }} />
+                  <Text style={styles.btnBannerNuevoText}>+ Registrar Otro Lote</Text>
+                </Pressable>
+              </View>
+            </View>
+          )}
+
+          {/* Barra Superior Destacada: Registrar Nuevo Lote */}
+          <View style={styles.topActionBar}>
+            <View style={styles.topActionBarInfo}>
+              <Text style={styles.topActionBarTitle}>Muestras & Lotes de Fermentación</Text>
+              <Text style={styles.topActionBarSub}>Historial analítico, cinéticas registradas y reportes de laboratorio.</Text>
+            </View>
+            <Pressable
+              style={styles.btnCrearLoteBanner}
+              onPress={() => navigation.navigate('NuevoEnsayo')}
+              accessibilityLabel="Registrar nuevo lote experimental"
+            >
+              <ScientificIcon name="plus" size={15} color="#FFFFFF" style={{ marginRight: 6 }} />
+              <Text style={styles.btnCrearLoteBannerText}>+ Registrar Nuevo Lote</Text>
+            </Pressable>
+          </View>
 
       {/* Selector de Modo: Mis Muestras vs Todos los Lotes */}
       <View style={styles.tabSwitcher}>
@@ -286,7 +351,7 @@ export default function EnsayosArchivadosScreen({ navigation }) {
         </Pressable>
       </View>
 
-      {/* Barra de Búsqueda y Botón Refrescar */}
+      {/* Barra de Búsqueda, Botón Refrescar y Botón Nuevo Ensayo */}
       <View style={styles.searchRow}>
         <TextInput
           style={styles.searchInput}
@@ -297,6 +362,14 @@ export default function EnsayosArchivadosScreen({ navigation }) {
         />
         <Pressable style={styles.refreshBtn} onPress={cargarEnsayos} accessibilityLabel="Actualizar lista">
           <ScientificIcon name="spark" size={14} color="#0284C7" />
+        </Pressable>
+        <Pressable
+          style={styles.btnCrearHeader}
+          onPress={() => navigation.navigate('NuevoEnsayo')}
+          accessibilityLabel="Iniciar nuevo ensayo"
+        >
+          <ScientificIcon name="plus" size={14} color="#FFFFFF" style={{ marginRight: 6 }} />
+          <Text style={styles.btnCrearHeaderText}>+ Nuevo Ensayo</Text>
         </Pressable>
       </View>
 
@@ -320,7 +393,7 @@ export default function EnsayosArchivadosScreen({ navigation }) {
       {cargando ? (
         <View style={styles.loadingBox}>
           <ActivityIndicator size="large" color="#0284C7" />
-          <Text style={styles.loadingText}>Cargando ensayos desde SQLite...</Text>
+          <Text style={styles.loadingText}>Cargando ensayos registrados...</Text>
         </View>
       ) : ensayosFiltrados.length === 0 ? (
         <View style={styles.emptyBox}>
@@ -352,13 +425,51 @@ export default function EnsayosArchivadosScreen({ navigation }) {
             const esOptimoPh = phFin !== null && phFin <= 4.5;
             const fueraRangoTermico = temp < 41.0 || temp > 43.0;
 
+            const userEmailNorm = String(user?.email || '').trim().toLowerCase();
+            const itemOwnerNorm = String(item.usuario_email || '').trim().toLowerCase();
+            const esReferencia =
+              Boolean(item.es_referencia_cientifica) ||
+              String(item.lote_id || '').startsWith('LOTE-CHV-00');
+            const esPropio =
+              !!userEmailNorm && !!itemOwnerNorm && userEmailNorm === itemOwnerNorm && !esReferencia;
+
             return (
               <View key={item.lote_id || item.id} style={styles.ensayoCard}>
                 <View style={styles.cardTop}>
                   <View style={styles.cardTitleBlock}>
-                    <Text style={styles.loteBadgeText}>{item.lote_id}</Text>
+                    <View style={styles.cardTitleBadgesRow}>
+                      <Text style={styles.loteBadgeText}>{item.lote_id}</Text>
+                      <View
+                        style={[
+                          styles.privacyPill,
+                          esPropio
+                            ? styles.privacyPillMine
+                            : esReferencia
+                            ? styles.privacyPillRef
+                            : styles.privacyPillReadOnly,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.privacyPillText,
+                            esPropio
+                              ? styles.privacyPillTextMine
+                              : esReferencia
+                              ? styles.privacyPillTextRef
+                              : styles.privacyPillTextReadOnly,
+                          ]}
+                        >
+                          {esPropio
+                            ? '✏️ Mi Lote'
+                            : esReferencia
+                            ? '🔬 Referencia ULEAM'
+                            : '🔒 Solo Lectura'}
+                        </Text>
+                      </View>
+                    </View>
                     <Text style={styles.investigadorText}>
                       👤 {item.investigador || 'Investigador ULEAM'}
+                      {item.usuario_email ? ` • ${item.usuario_email}` : ''}
                     </Text>
                   </View>
 
@@ -419,21 +530,33 @@ export default function EnsayosArchivadosScreen({ navigation }) {
                 {/* Botones de Acción */}
                 <View style={styles.cardActionsRow}>
                   <Pressable
-                    style={styles.actionBtnMonitor}
+                    style={[
+                      styles.actionBtnMonitor,
+                      !esPropio && styles.actionBtnMonitorReadOnly,
+                    ]}
                     onPress={() =>
                       navigation.navigate('Monitoreo', {
                         ensayo: {
                           id: item.id,
                           codigo: item.lote_id,
                           loteId: item.lote_id,
+                          usuario_email: item.usuario_email,
+                          usuarioEmail: item.usuario_email,
+                          es_referencia_cientifica: item.es_referencia_cientifica,
+                          investigador: item.investigador,
                           tipoSustrato: item.tipo_sustrato,
+                          tipoAzucar: item.tipo_azucar,
                           masaInoculoG: item.masa_inoculo_g,
                           temperaturaObjetivo: item.temperatura_c,
+                          volumenMl: item.volumen_ml,
+                          estado: item.estado,
                         },
                       })
                     }
                   >
-                    <Text style={styles.actionBtnMonitorText}>⏱️ Abrir Monitoreo</Text>
+                    <Text style={styles.actionBtnMonitorText}>
+                      {esPropio ? '⏱️ Abrir Monitoreo' : '👁️ Ver Solo Lectura'}
+                    </Text>
                   </Pressable>
 
                   <Pressable
@@ -466,12 +589,14 @@ export default function EnsayosArchivadosScreen({ navigation }) {
                     </Text>
                   </Pressable>
 
-                  <Pressable
-                    style={styles.actionBtnDelete}
-                    onPress={() => handleEliminarEnsayo(item.lote_id)}
-                  >
-                    <Text style={styles.actionBtnDeleteText}>🗑️</Text>
-                  </Pressable>
+                  {esPropio ? (
+                    <Pressable
+                      style={styles.actionBtnDelete}
+                      onPress={() => handleEliminarEnsayo(item.lote_id)}
+                    >
+                      <Text style={styles.actionBtnDeleteText}>🗑️</Text>
+                    </Pressable>
+                  ) : null}
                 </View>
               </View>
             );
@@ -549,6 +674,132 @@ const styles = StyleSheet.create({
     marginTop: 2,
     lineHeight: 18,
   },
+  topActionBar: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 12,
+    padding: 14,
+    marginBottom: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 12,
+  },
+  topActionBarInfo: {
+    flex: 1,
+    minWidth: 200,
+  },
+  topActionBarTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  topActionBarSub: {
+    fontSize: 11.5,
+    color: '#64748B',
+    marginTop: 2,
+  },
+  btnCrearLoteBanner: {
+    backgroundColor: '#0284C7',
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    borderRadius: 8,
+    shadowColor: '#0284C7',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.2,
+    shadowRadius: 4,
+    elevation: 2,
+  },
+  btnCrearLoteBannerText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  bannerLoteCreado: {
+    backgroundColor: '#F0FDF4',
+    borderWidth: 1.5,
+    borderColor: '#10B981',
+    borderRadius: 12,
+    padding: 16,
+    marginBottom: 16,
+    shadowColor: '#10B981',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.15,
+    shadowRadius: 5,
+    elevation: 3,
+  },
+  bannerLoteHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 6,
+    flexWrap: 'wrap',
+  },
+  bannerBadge: {
+    backgroundColor: '#DCFCE7',
+    borderWidth: 1,
+    borderColor: '#86EFAC',
+    borderRadius: 20,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
+  bannerBadgeText: {
+    color: '#15803D',
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  bannerTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: '#166534',
+  },
+  bannerText: {
+    fontSize: 12.5,
+    color: '#14532D',
+    marginBottom: 10,
+    lineHeight: 18,
+  },
+  bannerBold: {
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  bannerActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  btnBannerMonitor: {
+    backgroundColor: '#059669',
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: 6,
+  },
+  btnBannerMonitorText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  btnBannerNuevo: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 6,
+  },
+  btnBannerNuevoText: {
+    color: '#0369A1',
+    fontSize: 12,
+    fontWeight: '700',
+  },
   tabSwitcher: {
     flexDirection: 'row',
     backgroundColor: '#E2E8F0',
@@ -599,6 +850,25 @@ const styles = StyleSheet.create({
     borderRadius: theme.radii.md,
     justifyContent: 'center',
     alignItems: 'center',
+  },
+  btnCrearHeader: {
+    height: 42,
+    backgroundColor: '#0284C7',
+    borderRadius: theme.radii.md,
+    paddingHorizontal: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#0284C7',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.15,
+    shadowRadius: 4,
+    elevation: 2,
+  },
+  btnCrearHeaderText: {
+    color: '#FFFFFF',
+    fontWeight: '700',
+    fontSize: 13,
   },
   refreshBtnText: {
     fontSize: 16,
@@ -711,6 +981,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 6,
+  },
+  statusBadgeText: {
+    fontSize: 10,
+    fontWeight: '800',
   },
   statusOptimo: {
     backgroundColor: '#DCFCE7',
@@ -851,5 +1125,46 @@ const styles = StyleSheet.create({
   exportModalCloseBtnText: {
     color: '#FFFFFF',
     fontWeight: '700',
+  },
+  cardTitleBadgesRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginBottom: 2,
+  },
+  privacyPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  privacyPillMine: {
+    backgroundColor: '#E0F2FE',
+    borderColor: '#7DD3FC',
+  },
+  privacyPillRef: {
+    backgroundColor: '#FEF3C7',
+    borderColor: '#FCD34D',
+  },
+  privacyPillReadOnly: {
+    backgroundColor: '#F1F5F9',
+    borderColor: '#CBD5E1',
+  },
+  privacyPillText: {
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  privacyPillTextMine: {
+    color: '#0369A1',
+  },
+  privacyPillTextRef: {
+    color: '#B45309',
+  },
+  privacyPillTextReadOnly: {
+    color: '#475569',
+  },
+  actionBtnMonitorReadOnly: {
+    backgroundColor: '#334155',
   },
 });
