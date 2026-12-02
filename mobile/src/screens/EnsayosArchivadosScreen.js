@@ -8,6 +8,7 @@ import {
   ActivityIndicator,
   TextInput,
   Alert,
+  Modal,
   Platform,
   Linking,
 } from 'react-native';
@@ -15,8 +16,8 @@ import { AuthContext } from '../context/AuthContext';
 import HeaderBar from '../components/common/HeaderBar';
 import FooterBar from '../components/common/FooterBar';
 import ScreenHeader from '../components/common/ScreenHeader';
-import ensayosService from '../services/ensayosService';
 import api from '../services/api';
+import ensayosService from '../services/ensayosService';
 import ScientificIcon from '../components/common/ScientificIcons';
 import theme from '../styles/theme';
 
@@ -29,6 +30,8 @@ export default function EnsayosArchivadosScreen({ route, navigation }) {
   const [cargando, setCargando] = useState(true);
   const [exportandoId, setExportandoId] = useState(null);
   const [textoExportadoModal, setTextoExportadoModal] = useState(null);
+  const [banner, setBanner] = useState(null);
+  const [bannerLoteOculto, setBannerLoteOculto] = useState(false);
 
   const cargarEnsayos = useCallback(async () => {
     try {
@@ -56,10 +59,11 @@ export default function EnsayosArchivadosScreen({ route, navigation }) {
 
   // Refrescar lista de ensayos al recibir foco (por ejemplo tras crear un lote nuevo)
   useEffect(() => {
-    const unsubscribe = navigation?.addListener?.('focus', () => {
+    if (!navigation || typeof navigation.addListener !== 'function') return;
+    const unsub = navigation.addListener('focus', () => {
       cargarEnsayos();
     });
-    return unsubscribe;
+    return unsub;
   }, [navigation, cargarEnsayos]);
 
   // Filtrado reactivo por término de búsqueda
@@ -93,67 +97,54 @@ export default function EnsayosArchivadosScreen({ route, navigation }) {
 
   const ejecutarEliminacion = async (loteId) => {
     try {
+      setBanner(null);
       await ensayosService.eliminarEnsayo(loteId);
+      setBanner({ type: 'success', text: `Lote "${loteId}" eliminado correctamente.` });
       cargarEnsayos();
     } catch (err) {
       console.error('Error al eliminar lote:', err);
       const msg = err?.response?.data?.message || 'No fue posible eliminar el lote seleccionado.';
-      if (Platform.OS === 'web') {
-        window.alert(msg);
-      } else {
-        Alert.alert('Acceso Denegado', msg);
-      }
+      setBanner({ type: 'error', text: msg });
+    }
+  };
+
+  const handleArchivarEnsayo = async (loteId) => {
+    try {
+      setBanner(null);
+      await ensayosService.archivarEnsayo(loteId);
+      setBanner({ type: 'success', text: `Lote "${loteId}" archivado exitosamente.` });
+      cargarEnsayos();
+    } catch (err) {
+      const msg = err?.response?.data?.message || 'No fue posible archivar el lote.';
+      setBanner({ type: 'error', text: msg });
     }
   };
 
   const handleExportar = async (loteId, formato) => {
     try {
       setExportandoId(loteId);
+      setBanner(null);
       const itemSeleccionado = ensayos.find((e) => e.lote_id === loteId);
 
       if (formato === 'pdf') {
-        // Solo pre-sincronizar si el lote pertenece al usuario autenticado y no es de referencia ULEAM
-        const userEmailNorm = String(user?.email || '').trim().toLowerCase();
-        const ownerEmailNorm = String(itemSeleccionado?.usuario_email || '').trim().toLowerCase();
-        const esRef = Boolean(itemSeleccionado?.es_referencia_cientifica) || String(loteId || '').startsWith('LOTE-CHV-00');
-        const esPropioLocal = Boolean(itemSeleccionado && userEmailNorm && ownerEmailNorm === userEmailNorm && !esRef);
-
-        if (esPropioLocal) {
-          try {
-            await api.post('/ai/trials', {
-              lote_id: itemSeleccionado.lote_id,
-              investigador: itemSeleccionado.investigador || 'Investigador ULEAM',
-              usuario_email: itemSeleccionado.usuario_email,
-              tipo_sustrato: itemSeleccionado.tipo_sustrato || 'vaca',
-              tipo_azucar: itemSeleccionado.tipo_azucar || 'lactosa',
-              temperatura_c: itemSeleccionado.temperatura_c || 42.0,
-              masa_inoculo_g: itemSeleccionado.masa_inoculo_g || 18.75,
-              volumen_ml: itemSeleccionado.volumen_ml || 250,
-              porcentaje_inoculo: itemSeleccionado.porcentaje_inoculo || 7.5,
-            });
-            for (const lec of (itemSeleccionado.lecturas || [])) {
-              if (lec.minutos > 0) {
-                await api.post(`/ai/trials/${encodeURIComponent(itemSeleccionado.lote_id)}/readings`, {
-                  minutos: lec.minutos,
-                  ph: lec.ph,
-                  temperatura: lec.temperatura,
-                  indice_refraccion: lec.indice_refraccion,
-                });
-              }
-            }
-          } catch (syncErr) {
-            // Continúa hacia la descarga
-          }
-        }
-
-        const urlDescarga = ensayosService.obtenerUrlDescarga(loteId, 'pdf');
         if (Platform.OS === 'web') {
-          window.open(urlDescarga, '_blank');
+          const pdfBlob = await ensayosService.exportarEnsayo(loteId, 'pdf');
+          const blob = pdfBlob instanceof Blob ? pdfBlob : new Blob([pdfBlob], { type: 'application/pdf' });
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = url;
+          link.setAttribute('download', `Reporte_PrediYogur_${loteId}.pdf`);
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+          setBanner({ type: 'success', text: `Reporte PDF del lote ${loteId} descargado correctamente.` });
         } else {
+          const urlDescarga = ensayosService.obtenerUrlDescarga(loteId, 'pdf');
           try {
             await Linking.openURL(urlDescarga);
           } catch (linkErr) {
-            Alert.alert('Descarga de Reporte', `Iniciando descarga de reporte PDF para el lote ${loteId}...`);
+            setBanner({ type: 'success', text: `Iniciando descarga de reporte PDF para el lote ${loteId}...` });
           }
         }
         return;
@@ -192,6 +183,7 @@ export default function EnsayosArchivadosScreen({ route, navigation }) {
           document.body.appendChild(link);
           link.click();
           document.body.removeChild(link);
+          URL.revokeObjectURL(url);
         } else {
           const urlDescarga = ensayosService.obtenerUrlDescarga(loteId, 'csv');
           try {
@@ -211,6 +203,7 @@ export default function EnsayosArchivadosScreen({ route, navigation }) {
           document.body.appendChild(link);
           link.click();
           document.body.removeChild(link);
+          URL.revokeObjectURL(url);
         } else {
           const urlDescarga = ensayosService.obtenerUrlDescarga(loteId, 'json');
           try {
@@ -222,20 +215,23 @@ export default function EnsayosArchivadosScreen({ route, navigation }) {
       }
     } catch (err) {
       console.error('Error al exportar lote:', err);
-      Alert.alert('Error al exportar', 'No se pudieron descargar los datos del ensayo: ' + (err.message || ''));
+      setBanner({ type: 'error', text: 'No se pudieron descargar los datos del ensayo: ' + (err.message || '') });
     } finally {
       setExportandoId(null);
     }
   };
 
-  // Estadísticas rápidas
+  // Estadísticas rápidas mutuamente excluyentes (archivado > completado > en curso)
   const totalEnsayos = ensayosFiltrados.length;
+  const archivados = ensayosFiltrados.filter((e) => String(e.estado || '').toLowerCase() === 'archivado').length;
   const completados = ensayosFiltrados.filter((e) => {
+    const est = String(e.estado || '').toLowerCase();
+    if (est === 'archivado') return false;
     const lecturas = e.lecturas || [];
-    const ultimoPh = lecturas.length > 0 ? lecturas[lecturas.length - 1].ph : 7.0;
-    return e.estado === 'completado' || ultimoPh <= 4.5;
+    const ultimoPh = lecturas.length > 0 ? Number(lecturas[lecturas.length - 1].ph) : 7.0;
+    return est === 'completado' || est === 'finalizado' || ultimoPh <= 4.5;
   }).length;
-  const enCurso = totalEnsayos - completados;
+  const enCurso = Math.max(0, totalEnsayos - completados - archivados);
 
   return (
     <View style={styles.screen}>
@@ -256,13 +252,18 @@ export default function EnsayosArchivadosScreen({ route, navigation }) {
           />
 
           {/* Banner de Lote Recién Creado */}
-          {route?.params?.loteCreado && (
+          {route?.params?.loteCreado && !bannerLoteOculto && (
             <View style={styles.bannerLoteCreado}>
-              <View style={styles.bannerLoteHeader}>
-                <View style={styles.bannerBadge}>
-                  <Text style={styles.bannerBadgeText}>✓ LOTE REGISTRADO</Text>
+              <View style={[styles.bannerLoteHeader, { justifyContent: 'space-between' }]}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <View style={styles.bannerBadge}>
+                    <Text style={styles.bannerBadgeText}>✓ LOTE REGISTRADO</Text>
+                  </View>
+                  <Text style={styles.bannerTitle}>¡Lote Creado Correctamente!</Text>
                 </View>
-                <Text style={styles.bannerTitle}>¡Lote Creado Correctamente!</Text>
+                <Pressable onPress={() => setBannerLoteOculto(true)} hitSlop={8}>
+                  <Text style={{ fontSize: 16, fontWeight: '700', color: '#065F46' }}>✕</Text>
+                </Pressable>
               </View>
               <Text style={styles.bannerText}>
                 El lote <Text style={styles.bannerBold}>{route.params.loteCreado}</Text> se ha guardado exitosamente y ya está disponible en tu perfil.
@@ -373,6 +374,30 @@ export default function EnsayosArchivadosScreen({ route, navigation }) {
         </Pressable>
       </View>
 
+      {/* Banner de retroalimentación inline */}
+      {banner ? (
+        <View
+          style={{
+            backgroundColor: banner.type === 'error' ? '#FEE2E2' : '#DCFCE7',
+            borderColor: banner.type === 'error' ? '#F87171' : '#4ADE80',
+            borderWidth: 1,
+            borderRadius: 10,
+            padding: 12,
+            marginBottom: 14,
+          }}
+        >
+          <Text
+            style={{
+              color: banner.type === 'error' ? '#991B1B' : '#166534',
+              fontSize: 12.5,
+              fontWeight: '700',
+            }}
+          >
+            {banner.text}
+          </Text>
+        </View>
+      ) : null}
+
       {/* Resumen de Métricas */}
       <View style={styles.statsRow}>
         <View style={styles.statBox}>
@@ -381,11 +406,15 @@ export default function EnsayosArchivadosScreen({ route, navigation }) {
         </View>
         <View style={styles.statBox}>
           <Text style={[styles.statVal, { color: '#059669' }]}>{completados}</Text>
-          <Text style={styles.statLabel}>pH ≤ 4.50 (Corte)</Text>
+          <Text style={styles.statLabel}>Finalizados / Corte</Text>
         </View>
         <View style={styles.statBox}>
           <Text style={[styles.statVal, { color: '#0284C7' }]}>{enCurso}</Text>
           <Text style={styles.statLabel}>En Incubación</Text>
+        </View>
+        <View style={styles.statBox}>
+          <Text style={[styles.statVal, { color: '#64748B' }]}>{archivados}</Text>
+          <Text style={styles.statLabel}>Archivados</Text>
         </View>
       </View>
 
@@ -422,8 +451,33 @@ export default function EnsayosArchivadosScreen({ route, navigation }) {
             const ultimaLectura = cantLecturas > 0 ? lecturas[cantLecturas - 1] : null;
             const phFin = ultimaLectura ? Number(ultimaLectura.ph) : null;
             const temp = Number(item.temperatura_c || 42.0);
+            const estadoNorm = String(item.estado || 'EN_CURSO').toLowerCase();
+            const esArchivado = estadoNorm === 'archivado';
+            const esFinalizado = estadoNorm === 'completado' || estadoNorm === 'finalizado';
             const esOptimoPh = phFin !== null && phFin <= 4.5;
             const fueraRangoTermico = temp < 41.0 || temp > 43.0;
+
+            let badgeStyle = styles.statusProceso;
+            let badgeTextStyle = styles.statusProcesoText;
+            let badgeLabel = '⏱️ En Incubación';
+
+            if (esArchivado) {
+              badgeStyle = { backgroundColor: '#E2E8F0' };
+              badgeTextStyle = { color: '#475569', fontSize: 10, fontWeight: '800' };
+              badgeLabel = '📦 Archivado';
+            } else if (esOptimoPh) {
+              badgeStyle = styles.statusOptimo;
+              badgeTextStyle = styles.statusOptimoText;
+              badgeLabel = '✅ pH 4.50 Corte';
+            } else if (esFinalizado) {
+              badgeStyle = styles.statusOptimo;
+              badgeTextStyle = styles.statusOptimoText;
+              badgeLabel = '✅ Finalizado';
+            } else if (fueraRangoTermico) {
+              badgeStyle = styles.statusTermico;
+              badgeTextStyle = styles.statusTermicoText;
+              badgeLabel = '⚠️ Alerta Térmica';
+            }
 
             const userEmailNorm = String(user?.email || '').trim().toLowerCase();
             const itemOwnerNorm = String(item.usuario_email || '').trim().toLowerCase();
@@ -474,32 +528,8 @@ export default function EnsayosArchivadosScreen({ route, navigation }) {
                   </View>
 
                   {/* Estado Badge */}
-                  <View
-                    style={[
-                      styles.statusBadge,
-                      esOptimoPh
-                        ? styles.statusOptimo
-                        : fueraRangoTermico
-                        ? styles.statusTermico
-                        : styles.statusProceso,
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.statusBadgeText,
-                        esOptimoPh
-                          ? styles.statusOptimoText
-                          : fueraRangoTermico
-                          ? styles.statusTermicoText
-                          : styles.statusProcesoText,
-                      ]}
-                    >
-                      {esOptimoPh
-                        ? '✅ pH 4.50 Corte'
-                        : fueraRangoTermico
-                        ? '⚠️ Alerta Térmica'
-                        : '⏱️ En Incubación'}
-                    </Text>
+                  <View style={[styles.statusBadge, badgeStyle]}>
+                    <Text style={badgeTextStyle}>{badgeLabel}</Text>
                   </View>
                 </View>
 
@@ -517,6 +547,11 @@ export default function EnsayosArchivadosScreen({ route, navigation }) {
                   <Text style={styles.metaPill}>
                     ⚖️ {item.masa_inoculo_g || 18.75} g ({((Number(item.masa_inoculo_g || 18.75) / Number(item.volumen_ml || 250)) * 100).toFixed(1)}%)
                   </Text>
+                  {item.viscosidad_final ? (
+                    <Text style={styles.metaPill}>
+                      🌀 {item.viscosidad_final} mPa·s
+                    </Text>
+                  ) : null}
                 </View>
 
                 {/* Resumen de Lecturas */}
@@ -540,6 +575,7 @@ export default function EnsayosArchivadosScreen({ route, navigation }) {
                           id: item.id,
                           codigo: item.lote_id,
                           loteId: item.lote_id,
+                          lote_id: item.lote_id,
                           usuario_email: item.usuario_email,
                           usuarioEmail: item.usuario_email,
                           es_referencia_cientifica: item.es_referencia_cientifica,
@@ -589,10 +625,21 @@ export default function EnsayosArchivadosScreen({ route, navigation }) {
                     </Text>
                   </Pressable>
 
+                  {esPropio && !esArchivado ? (
+                    <Pressable
+                      style={styles.actionBtnExport}
+                      onPress={() => handleArchivarEnsayo(item.lote_id)}
+                      accessibilityLabel="Archivar lote"
+                    >
+                      <Text style={styles.actionBtnExportText}>📦</Text>
+                    </Pressable>
+                  ) : null}
+
                   {esPropio ? (
                     <Pressable
                       style={styles.actionBtnDelete}
                       onPress={() => handleEliminarEnsayo(item.lote_id)}
+                      accessibilityLabel="Eliminar lote"
                     >
                       <Text style={styles.actionBtnDeleteText}>🗑️</Text>
                     </Pressable>
@@ -605,12 +652,17 @@ export default function EnsayosArchivadosScreen({ route, navigation }) {
       )}
 
       {/* Modal de Texto Exportado (en Móvil) */}
-      {textoExportadoModal && (
+      <Modal
+        visible={Boolean(textoExportadoModal)}
+        transparent={true}
+        animationType="fade"
+        onRequestClose={() => setTextoExportadoModal(null)}
+      >
         <View style={styles.exportModalBackdrop}>
           <View style={styles.exportModalBox}>
-            <Text style={styles.exportModalTitle}>{textoExportadoModal.titulo}</Text>
+            <Text style={styles.exportModalTitle}>{textoExportadoModal?.titulo}</Text>
             <ScrollView style={styles.exportModalScroll}>
-              <Text style={styles.exportModalCode}>{textoExportadoModal.contenido}</Text>
+              <Text style={styles.exportModalCode}>{textoExportadoModal?.contenido}</Text>
             </ScrollView>
             <Pressable
               style={styles.exportModalCloseBtn}
@@ -620,7 +672,7 @@ export default function EnsayosArchivadosScreen({ route, navigation }) {
             </Pressable>
           </View>
         </View>
-      )}
+      </Modal>
     </View>
 
     {/* Footer a ancho completo de izquierda a derecha */}

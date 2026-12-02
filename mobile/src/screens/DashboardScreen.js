@@ -1,5 +1,6 @@
-import React, { useContext, useMemo, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useState, useCallback } from 'react';
 import {
+  ActivityIndicator,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -15,42 +16,156 @@ import StatusBadge from '../components/common/StatusBadge';
 import KineticCurveChart from '../components/common/KineticCurveChart';
 import RheologyMeter from '../components/common/RheologyMeter';
 import ScientificIcon from '../components/common/ScientificIcons';
+import ensayosService from '../services/ensayosService';
+import simulationService from '../services/simulationService';
 import theme, { getTemperatureColor } from '../styles/theme';
 
-const activeBatch = {
-  code: 'LOTE-CHV-001',
-  medium: 'Leche de vaca + yogur Chiveria',
-  sugar: 'Lactosa',
-  inoculum: '18.75 g (7.5%)',
-  startedAt: '08:10',
-  elapsedTime: '02:35 h',
-  currentPh: 5.18,
-  currentTemperature: 42.4,
-  targetPh: 4.5,
-  viscosidadEstimada: 2639,
-};
+function formatElapsedHours(minutos) {
+  const m = Math.max(0, Number(minutos) || 0);
+  const h = Math.floor(m / 60);
+  const rem = Math.round(m % 60);
+  return `${String(h).padStart(2, '0')}:${String(rem).padStart(2, '0')} h`;
+}
 
 export default function DashboardScreen({ navigation }) {
-  const { user, logout, openAuthModal } = useContext(AuthContext);
-  const [phValue, setPhValue] = useState(String(activeBatch.currentPh));
-  const [temperatureValue, setTemperatureValue] = useState(
-    String(activeBatch.currentTemperature),
-  );
+  const { user, openAuthModal } = useContext(AuthContext);
 
-  const temperature = Number(temperatureValue.replace(',', '.'));
-  const ph = Number(phValue.replace(',', '.'));
+  const [cargandoLote, setCargandoLote] = useState(true);
+  const [loteActivo, setLoteActivo] = useState(null);
+  const [totalMisLotes, setTotalMisLotes] = useState(0);
+  const [phValue, setPhValue] = useState('');
+  const [temperatureValue, setTemperatureValue] = useState('');
+
+  const cargarLoteActivo = useCallback(async () => {
+    try {
+      setCargandoLote(true);
+      const ensayos = await ensayosService.getEnsayos({
+        usuarioEmail: user?.email,
+        misEnsayos: Boolean(user?.email),
+      });
+
+      const lista = Array.isArray(ensayos) ? ensayos : [];
+      setTotalMisLotes(lista.length);
+
+      if (lista.length === 0) {
+        setLoteActivo(null);
+        setPhValue('');
+        setTemperatureValue('');
+        return;
+      }
+
+      // Priorizar el lote más reciente en curso; si todos están concluidos, mostrar el más reciente
+      const enCurso = lista.find(
+        (e) => !['completado', 'finalizado', 'archivado'].includes(String(e.estado || '').toLowerCase())
+      );
+      const elegido = enCurso || lista[0];
+
+      let detalle = elegido;
+      try {
+        const full = await ensayosService.getEnsayoPorLoteId(elegido.lote_id);
+        if (full) detalle = { ...elegido, ...full };
+      } catch (_) {}
+
+      setLoteActivo(detalle);
+
+      const lecturas = Array.isArray(detalle.lecturas) ? detalle.lecturas : [];
+      const ult = lecturas.length > 0 ? lecturas[lecturas.length - 1] : null;
+      const phInit = ult ? Number(ult.ph) : 6.25;
+      const tempInit = ult && ult.temperatura !== undefined
+        ? Number(ult.temperatura)
+        : Number(detalle.temperatura_c || 42.0);
+
+      setPhValue(phInit.toFixed(2));
+      setTemperatureValue(tempInit.toFixed(1));
+    } catch (err) {
+      console.warn('[Dashboard] No se pudo cargar el lote activo:', err.message);
+      setLoteActivo(null);
+    } finally {
+      setCargandoLote(false);
+    }
+  }, [user]);
+
+  useEffect(() => {
+    cargarLoteActivo();
+  }, [cargarLoteActivo]);
+
+  useEffect(() => {
+    if (!navigation || typeof navigation.addListener !== 'function') return;
+    const unsub = navigation.addListener('focus', () => {
+      cargarLoteActivo();
+    });
+    return unsub;
+  }, [navigation, cargarLoteActivo]);
+
+  const temperature = Number(String(temperatureValue || '').replace(',', '.'));
+  const ph = Number(String(phValue || '').replace(',', '.'));
 
   const batchStatus = useMemo(() => {
+    if (!loteActivo) return 'inProgress';
     if (!Number.isNaN(temperature) && (temperature < 41 || temperature > 43)) {
       return 'thermalAlert';
     }
-
-    if (!Number.isNaN(ph) && ph <= activeBatch.targetPh) {
+    if (!Number.isNaN(ph) && ph <= 4.5) {
       return 'optimalPh';
     }
-
     return 'inProgress';
-  }, [ph, temperature]);
+  }, [loteActivo, ph, temperature]);
+
+  const simulacionLote = useMemo(() => {
+    if (!loteActivo) return null;
+    return simulationService.simularAcidificacion({
+      tipoSustrato: loteActivo.tipo_sustrato || 'vaca',
+      tipoAzucar: loteActivo.tipo_azucar || 'lactosa',
+      masaInoculoG: Number(loteActivo.masa_inoculo_g || 18.75),
+      temperaturaC: Number(loteActivo.temperatura_c || 42.0),
+      volumenMl: Number(loteActivo.volumen_ml || 250),
+    });
+  }, [loteActivo]);
+
+  const lecturasActivas = Array.isArray(loteActivo?.lecturas) ? loteActivo.lecturas : [];
+  const ultimaLectura = lecturasActivas.length > 0 ? lecturasActivas[lecturasActivas.length - 1] : null;
+  const minutosTranscurridos = ultimaLectura
+    ? Number(ultimaLectura.tiempo_minutos ?? ultimaLectura.minutos ?? 0)
+    : 0;
+
+  const curvaGrafico = useMemo(() => {
+    if (Array.isArray(loteActivo?.curvaRecalibrada) && loteActivo.curvaRecalibrada.length > 0) {
+      return loteActivo.curvaRecalibrada;
+    }
+    return simulacionLote?.puntos || [];
+  }, [loteActivo, simulacionLote]);
+
+  const tiempoCorteGrafico =
+    loteActivo?.recalibracion?.tiempoCorteRecalibradoMinutos !== undefined
+      ? loteActivo.recalibracion.tiempoCorteRecalibradoMinutos
+      : (simulacionLote?.tiempoEstimadoCorteMinutos !== undefined ? simulacionLote.tiempoEstimadoCorteMinutos : 255);
+
+  const viscosidadMostrar =
+    Number(loteActivo?.viscosidad_final) ||
+    Number(loteActivo?.prediccionViscosidad?.viscosidadMpaS) ||
+    Number(simulacionLote?.viscosidadEstimadaMpaS) ||
+    2639;
+
+  const abrirMonitoreoLote = () => {
+    if (loteActivo) {
+      navigation.navigate('Monitoreo', {
+        ensayo: {
+          id: loteActivo.id,
+          codigo: loteActivo.lote_id,
+          loteId: loteActivo.lote_id,
+          lote_id: loteActivo.lote_id,
+          tipoSustrato: loteActivo.tipo_sustrato,
+          tipoAzucar: loteActivo.tipo_azucar,
+          masaInoculoG: loteActivo.masa_inoculo_g,
+          temperaturaObjetivo: loteActivo.temperatura_c,
+          volumenMl: loteActivo.volumen_ml,
+          investigador: loteActivo.investigador,
+        },
+      });
+    } else {
+      navigation.navigate('Monitoreo');
+    }
+  };
 
   const getRolLabel = (rol) => {
     switch (rol) {
@@ -58,6 +173,9 @@ export default function DashboardScreen({ navigation }) {
         return 'Docente Investigador';
       case 'estudiante':
         return 'Estudiante Tesista';
+      case 'admin':
+      case 'administrador':
+        return 'Administrador';
       case 'investigador':
       default:
         return 'Investigador de Laboratorio';
@@ -74,9 +192,7 @@ export default function DashboardScreen({ navigation }) {
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        {/* Contenedor Principal de Escritorio Ancho (1320px) */}
         <View style={styles.desktopContainer}>
-          
           {/* Banner de Perfil y Aislamiento de Muestras */}
           <View style={styles.profileBanner}>
             <View style={styles.profileBannerContent}>
@@ -96,7 +212,7 @@ export default function DashboardScreen({ navigation }) {
                   {user?.email || 'Sesión no iniciada (toca Cambiar para ingresar)'}
                 </Text>
                 <Text style={styles.profileHint}>
-                  Tus ensayos, lecturas y cinéticas se aíslan y guardan de forma segura bajo tu perfil institucional.
+                  Tus ensayos, lecturas y cinéticas se sincronizan bajo tu perfil en SQLite y Neon ({totalMisLotes} {totalMisLotes === 1 ? 'lote' : 'lotes'}).
                 </Text>
               </View>
             </View>
@@ -106,166 +222,231 @@ export default function DashboardScreen({ navigation }) {
                 style={styles.profileArchiveBtn}
                 onPress={() => navigation.navigate('EnsayosArchivados')}
               >
-                <ScientificIcon name="archive" size={13} color="#0369A1" style={{ marginRight: 5 }} />
+                <ScientificIcon name="archive" size={13} color="#FFFFFF" style={{ marginRight: 5 }} />
                 <Text style={styles.profileArchiveBtnText}>Mis Muestras</Text>
               </Pressable>
               <Pressable
                 style={styles.profileSwitchBtn}
-                onPress={() => openAuthModal('login')}
+                onPress={() => openAuthModal('perfil')}
               >
-                <ScientificIcon name="user" size={13} color="#475569" style={{ marginRight: 5 }} />
-                <Text style={styles.profileSwitchBtnText}>Cambiar</Text>
+                <ScientificIcon name="user" size={13} color="#FFFFFF" style={{ marginRight: 5 }} />
+                <Text style={styles.profileSwitchBtnText}>Mi Perfil</Text>
               </Pressable>
             </View>
           </View>
 
-          {/* HERO BANNER: LOTE EXPERIMENTAL ACTIVO */}
-          <View style={styles.batchHeroPanel}>
-            <View style={styles.batchHeroHeader}>
-              <View>
-                <View style={styles.batchEyebrowRow}>
-                  <ScientificIcon name="flask" size={15} color="#38BDF8" style={{ marginRight: 6 }} />
-                  <Text style={styles.batchHeroEyebrow}>Lote de Fermentación Activo</Text>
+          {cargandoLote ? (
+            <View style={styles.loadingCard}>
+              <ActivityIndicator size="large" color="#0284C7" />
+              <Text style={styles.loadingText}>Cargando tu lote experimental activo...</Text>
+            </View>
+          ) : !loteActivo ? (
+            /* ESTADO VACÍO REAL: el usuario aún no ha creado ningún ensayo */
+            <View style={styles.emptyHeroPanel}>
+              <View style={styles.batchEyebrowRow}>
+                <ScientificIcon name="flask" size={16} color="#38BDF8" style={{ marginRight: 6 }} />
+                <Text style={styles.batchHeroEyebrow}>Panel Científico PrediYogur</Text>
+              </View>
+              <Text style={styles.batchHeroCode}>Aún no tienes lotes activos</Text>
+              <Text style={styles.batchHeroSub}>
+                Simula un escenario "What-If" con la cinética de Hill o registra directamente un nuevo lote experimental para comenzar el monitoreo en vivo de pH y temperatura.
+              </Text>
+              <View style={[styles.quickActionsRow, { marginTop: 18 }]}>
+                <Pressable
+                  style={[styles.quickActionBtn, styles.qaPrimary]}
+                  onPress={() => navigation.navigate('NuevoEnsayo')}
+                >
+                  <ScientificIcon name="plus" size={14} color="#FFFFFF" style={{ marginRight: 6 }} />
+                  <Text style={styles.qaBtnTextWhite}>Crear Nuevo Ensayo</Text>
+                </Pressable>
+                <Pressable
+                  style={[styles.quickActionBtn, styles.qaSim]}
+                  onPress={() => navigation.navigate('Simulacion')}
+                >
+                  <ScientificIcon name="spark" size={14} color="#FFFFFF" style={{ marginRight: 6 }} />
+                  <Text style={styles.qaBtnTextWhite}>Simulador What-If</Text>
+                </Pressable>
+                <Pressable
+                  style={[styles.quickActionBtn, styles.qaArch]}
+                  onPress={() => navigation.navigate('EnsayosArchivados')}
+                >
+                  <ScientificIcon name="archive" size={14} color="#FFFFFF" style={{ marginRight: 6 }} />
+                  <Text style={styles.qaBtnTextWhite}>Ver Lotes de Laboratorio</Text>
+                </Pressable>
+              </View>
+            </View>
+          ) : (
+            <>
+              {/* HERO BANNER: LOTE EXPERIMENTAL REAL DEL USUARIO */}
+              <View style={styles.batchHeroPanel}>
+                <View style={styles.batchHeroHeader}>
+                  <View>
+                    <View style={styles.batchEyebrowRow}>
+                      <ScientificIcon name="flask" size={15} color="#38BDF8" style={{ marginRight: 6 }} />
+                      <Text style={styles.batchHeroEyebrow}>
+                        {['completado', 'finalizado'].includes(String(loteActivo.estado || '').toLowerCase())
+                          ? 'Último Lote Concluido'
+                          : 'Lote de Fermentación Activo'}
+                      </Text>
+                    </View>
+                    <Text style={styles.batchHeroCode}>{loteActivo.lote_id}</Text>
+                    <Text style={styles.batchHeroSub}>
+                      Responsable: {loteActivo.investigador || user?.nombre || 'Investigador ULEAM'} • {lecturasActivas.length}{' '}
+                      {lecturasActivas.length === 1 ? 'lectura registrada' : 'lecturas registradas'}
+                    </Text>
+                  </View>
+                  <StatusBadge status={batchStatus} />
                 </View>
-                <Text style={styles.batchHeroCode}>{activeBatch.code}</Text>
-                <Text style={styles.batchHeroSub}>
-                  Monitoreo físico-químico continuo en baño termostático calibrado con inóculo Chivería
-                </Text>
-              </View>
-              <StatusBadge status={batchStatus} />
-            </View>
 
-            <View style={styles.batchMetaGrid}>
-              <InfoPill label="Sustrato / Matriz" value={activeBatch.medium} />
-              <InfoPill label="Carbohidrato" value={activeBatch.sugar} />
-              <InfoPill label="Inóculo" value={activeBatch.inoculum} />
-              <InfoPill label="Hora de Inicio" value={activeBatch.startedAt} />
-              <InfoPill label="Tiempo Transcurrido" value={activeBatch.elapsedTime} />
-            </View>
-          </View>
-
-          {/* LAYOUT DE ESCRITORIO EN 2 COLUMNAS (MÉTRICAS A LA IZQUIERDA + CURVA INTERACTIVA A LA DERECHA) */}
-          <View style={styles.dashboardSplitGrid}>
-            
-            {/* COLUMNA IZQUIERDA: CONTROLES, MÉTRICAS Y VISCOSIDAD */}
-            <View style={styles.splitLeftCol}>
-              <View style={styles.metricsGrid}>
-                <MetricCard
-                  label="pH actual"
-                  value={Number.isNaN(ph) ? '--' : ph.toFixed(2)}
-                  helperText={`Corte objetivo: pH ${activeBatch.targetPh}`}
-                  status={ph <= activeBatch.targetPh ? 'success' : 'normal'}
-                />
-                <MetricCard
-                  label="Temperatura"
-                  value={Number.isNaN(temperature) ? '--' : temperature.toFixed(1)}
-                  unit="°C"
-                  helperText="Rango óptimo: 41 °C - 43 °C"
-                  accentColor={getTemperatureColor(temperature)}
-                />
-                <MetricCard
-                  label="Tiempo"
-                  value={activeBatch.elapsedTime}
-                  helperText="Tiempo transcurrido"
-                  status="info"
-                />
-              </View>
-
-              {/* Panel de Lecturas Manuales */}
-              <View style={styles.inputPanel}>
-                <Text style={styles.sectionTitle}>Lecturas manuales de referencia</Text>
-                <Text style={styles.sectionSubtitle}>
-                  Ingresa las lecturas periódicas del pH-metro para verificar contra la predicción IA:
-                </Text>
-                <View style={styles.inputGrid}>
-                  <CustomInput
-                    label="pH medido"
-                    metricType="ph"
-                    value={phValue}
-                    onChangeText={setPhValue}
-                    placeholder="5.18"
+                <View style={styles.batchMetaGrid}>
+                  <InfoPill
+                    label="Sustrato / Matriz"
+                    value={String(loteActivo.tipo_sustrato || 'vaca').toUpperCase()}
                   />
-                  <CustomInput
-                    label="Temperatura del baño"
-                    metricType="temperature"
-                    value={temperatureValue}
-                    onChangeText={setTemperatureValue}
-                    placeholder="42.0"
-                    unit="°C"
+                  <InfoPill
+                    label="Carbohidrato"
+                    value={String(loteActivo.tipo_azucar || 'lactosa').toUpperCase()}
+                  />
+                  <InfoPill
+                    label="Inóculo"
+                    value={`${loteActivo.masa_inoculo_g || 18.75} g (${Number(
+                      loteActivo.porcentaje_inoculo ||
+                        ((Number(loteActivo.masa_inoculo_g || 18.75) / Number(loteActivo.volumen_ml || 250)) * 100)
+                    ).toFixed(1)}%)`}
+                  />
+                  <InfoPill
+                    label="Temperatura Obj."
+                    value={`${Number(loteActivo.temperatura_c || 42).toFixed(1)} °C`}
+                  />
+                  <InfoPill
+                    label="Último Tiempo"
+                    value={formatElapsedHours(minutosTranscurridos)}
                   />
                 </View>
               </View>
 
-              {/* Escala Reológica de Firmeza del Gel */}
-              <RheologyMeter
-                viscosidadMpaS={activeBatch.viscosidadEstimada}
-                targetMpaS={2639}
-              />
-            </View>
+              {/* LAYOUT DE ESCRITORIO EN 2 COLUMNAS */}
+              <View style={styles.dashboardSplitGrid}>
+                {/* COLUMNA IZQUIERDA: CONTROLES, MÉTRICAS Y VISCOSIDAD */}
+                <View style={styles.splitLeftCol}>
+                  <View style={styles.metricsGrid}>
+                    <MetricCard
+                      label="pH actual"
+                      value={Number.isNaN(ph) ? '--' : ph.toFixed(2)}
+                      helperText="Corte objetivo: pH 4.50"
+                      status={!Number.isNaN(ph) && ph <= 4.5 ? 'success' : 'normal'}
+                    />
+                    <MetricCard
+                      label="Temperatura"
+                      value={Number.isNaN(temperature) ? '--' : temperature.toFixed(1)}
+                      unit="°C"
+                      helperText="Rango óptimo: 41 °C - 43 °C"
+                      accentColor={getTemperatureColor(temperature)}
+                    />
+                    <MetricCard
+                      label="Tiempo"
+                      value={formatElapsedHours(minutosTranscurridos)}
+                      helperText={`${minutosTranscurridos} min registrados`}
+                      status="info"
+                    />
+                  </View>
 
-            {/* COLUMNA DERECHA: GRÁFICO CINÉTICO DINÁMICO E INTERACTIVO */}
-            <View style={styles.splitRightCol}>
-              <KineticCurveChart
-                titulo="Curva Cinética del Lote Activo (LOTE-CHV-001)"
-                subtitulo="Interactiva: Pasa el mouse sobre los puntos para ver el avance exacto hacia el corte pH 4.50"
-                tiempoCorteMinutos={255}
-                puntos={[
-                  { minutos: 0, ph: 6.68, brix: 10.5 },
-                  { minutos: 60, ph: 6.20, brix: 9.8 },
-                  { minutos: 120, ph: 5.50, brix: 8.6 },
-                  { minutos: 155, ph: ph || 5.18, brix: 7.8 },
-                  { minutos: 210, ph: 4.75, brix: 6.8 },
-                  { minutos: 255, ph: 4.50, brix: 5.7 },
-                ]}
-                lecturasReales={[
-                  { tiempo_minutos: 0, ph: 6.68 },
-                  { tiempo_minutos: 60, ph: 6.20 },
-                  { tiempo_minutos: 155, ph: ph || 5.18 },
-                ]}
-              />
+                  {/* Panel de Verificación Rápida de Lecturas */}
+                  <View style={styles.inputPanel}>
+                    <Text style={styles.sectionTitle}>Verificación rápida de lectura</Text>
+                    <Text style={styles.sectionSubtitle}>
+                      Comprueba el estado de alerta térmica o corte de pH antes de registrar tu nueva medición en Monitoreo:
+                    </Text>
+                    <View style={styles.inputGrid}>
+                      <CustomInput
+                        label="pH medido"
+                        metricType="ph"
+                        value={phValue}
+                        onChangeText={setPhValue}
+                        placeholder="5.18"
+                      />
+                      <CustomInput
+                        label="Temperatura del baño"
+                        metricType="temperature"
+                        value={temperatureValue}
+                        onChangeText={setTemperatureValue}
+                        placeholder="42.0"
+                        unit="°C"
+                      />
+                    </View>
+                    <Pressable style={styles.openMonitorBtn} onPress={abrirMonitoreoLote}>
+                      <ScientificIcon name="clock" size={14} color="#FFFFFF" style={{ marginRight: 6 }} />
+                      <Text style={styles.openMonitorBtnText}>
+                        Registrar Lectura en Monitoreo ({loteActivo.lote_id})
+                      </Text>
+                    </Pressable>
+                  </View>
 
-              {/* Accesos Rápidos de Laboratorio */}
-              <View style={styles.quickActionsCard}>
-                <View style={styles.qaHeaderRow}>
-                  <ScientificIcon name="spark" size={16} color="#0369A1" style={{ marginRight: 6 }} />
-                  <Text style={styles.quickActionsTitle}>Acciones Rápidas del Laboratorio:</Text>
+                  {/* Escala Reológica de Firmeza del Gel */}
+                  <RheologyMeter
+                    viscosidadMpaS={viscosidadMostrar}
+                    targetMpaS={2639}
+                  />
                 </View>
-                <View style={styles.quickActionsRow}>
-                  <Pressable
-                    style={[styles.quickActionBtn, styles.qaPrimary]}
-                    onPress={() => navigation.navigate('NuevoEnsayo')}
-                  >
-                    <ScientificIcon name="plus" size={14} color="#FFFFFF" style={{ marginRight: 6 }} />
-                    <Text style={styles.qaBtnTextWhite}>Nuevo Ensayo</Text>
-                  </Pressable>
 
-                  <Pressable
-                    style={[styles.quickActionBtn, styles.qaSim]}
-                    onPress={() => navigation.navigate('Simulacion')}
-                  >
-                    <ScientificIcon name="spark" size={14} color="#FFFFFF" style={{ marginRight: 6 }} />
-                    <Text style={styles.qaBtnTextWhite}>Simulación What-If</Text>
-                  </Pressable>
+                {/* COLUMNA DERECHA: GRÁFICO CINÉTICO REAL E INTERACTIVO */}
+                <View style={styles.splitRightCol}>
+                  <KineticCurveChart
+                    titulo={`Curva Cinética del Lote (${loteActivo.lote_id})`}
+                    subtitulo={
+                      simulacionLote?.efectoBuffer
+                        ? 'Efecto buffer activo: meseta estabilizada entre pH 5.0 y 5.3'
+                        : 'Interactiva: Pasa el mouse o toca los puntos para ver el avance hacia el corte pH 4.50'
+                    }
+                    tiempoCorteMinutos={tiempoCorteGrafico}
+                    puntos={curvaGrafico}
+                    lecturasReales={lecturasActivas}
+                  />
 
-                  <Pressable
-                    style={[styles.quickActionBtn, styles.qaLive]}
-                    onPress={() => navigation.navigate('Monitoreo')}
-                  >
-                    <ScientificIcon name="clock" size={14} color="#FFFFFF" style={{ marginRight: 6 }} />
-                    <Text style={styles.qaBtnTextWhite}>Monitoreo en Vivo</Text>
-                  </Pressable>
+                  {/* Accesos Rápidos de Laboratorio */}
+                  <View style={styles.quickActionsCard}>
+                    <View style={styles.qaHeaderRow}>
+                      <ScientificIcon name="spark" size={16} color="#0369A1" style={{ marginRight: 6 }} />
+                      <Text style={styles.quickActionsTitle}>Acciones Rápidas del Laboratorio:</Text>
+                    </View>
+                    <View style={styles.quickActionsRow}>
+                      <Pressable
+                        style={[styles.quickActionBtn, styles.qaPrimary]}
+                        onPress={() => navigation.navigate('NuevoEnsayo')}
+                      >
+                        <ScientificIcon name="plus" size={14} color="#FFFFFF" style={{ marginRight: 6 }} />
+                        <Text style={styles.qaBtnTextWhite}>Nuevo Ensayo</Text>
+                      </Pressable>
 
-                  <Pressable
-                    style={[styles.quickActionBtn, styles.qaArch]}
-                    onPress={() => navigation.navigate('EnsayosArchivados')}
-                  >
-                    <ScientificIcon name="archive" size={14} color="#FFFFFF" style={{ marginRight: 6 }} />
-                    <Text style={styles.qaBtnTextWhite}>Mis Muestras</Text>
-                  </Pressable>
+                      <Pressable
+                        style={[styles.quickActionBtn, styles.qaSim]}
+                        onPress={() => navigation.navigate('Simulacion')}
+                      >
+                        <ScientificIcon name="spark" size={14} color="#FFFFFF" style={{ marginRight: 6 }} />
+                        <Text style={styles.qaBtnTextWhite}>Simulación What-If</Text>
+                      </Pressable>
+
+                      <Pressable
+                        style={[styles.quickActionBtn, styles.qaLive]}
+                        onPress={abrirMonitoreoLote}
+                      >
+                        <ScientificIcon name="clock" size={14} color="#FFFFFF" style={{ marginRight: 6 }} />
+                        <Text style={styles.qaBtnTextWhite}>Monitoreo en Vivo</Text>
+                      </Pressable>
+
+                      <Pressable
+                        style={[styles.quickActionBtn, styles.qaArch]}
+                        onPress={() => navigation.navigate('EnsayosArchivados')}
+                      >
+                        <ScientificIcon name="archive" size={14} color="#FFFFFF" style={{ marginRight: 6 }} />
+                        <Text style={styles.qaBtnTextWhite}>Mis Muestras</Text>
+                      </Pressable>
+                    </View>
+                  </View>
                 </View>
               </View>
-            </View>
-          </View>
+            </>
+          )}
 
           {/* MÓDULOS CIENTÍFICOS Y PEDAGÓGICOS ULEAM */}
           <View style={styles.pedagogicalPanel}>
@@ -325,10 +506,8 @@ export default function DashboardScreen({ navigation }) {
               </Pressable>
             </View>
           </View>
-
         </View>
 
-        {/* PIE DE PÁGINA A ANCHO COMPLETO (100% ESTIRADO DE IZQUIERDA A DERECHA) */}
         <FooterBar />
       </ScrollView>
     </View>
@@ -366,6 +545,29 @@ const styles = StyleSheet.create({
     paddingTop: 20,
     paddingBottom: 20,
   },
+  loadingCard: {
+    backgroundColor: '#FFFFFF',
+    borderColor: '#E2E8F0',
+    borderWidth: 1,
+    borderRadius: 16,
+    padding: 36,
+    alignItems: 'center',
+    marginBottom: 20,
+  },
+  loadingText: {
+    marginTop: 10,
+    fontSize: 13,
+    color: '#64748B',
+    fontWeight: '600',
+  },
+  emptyHeroPanel: {
+    backgroundColor: '#0F172A',
+    borderRadius: 16,
+    padding: 28,
+    marginBottom: 20,
+    borderWidth: 1,
+    borderColor: '#1E293B',
+  },
   profileBanner: {
     backgroundColor: '#FFFFFF',
     borderColor: '#BAE6FD',
@@ -397,9 +599,6 @@ const styles = StyleSheet.create({
     backgroundColor: '#E0F2FE',
     justifyContent: 'center',
     alignItems: 'center',
-  },
-  profileAvatarText: {
-    fontSize: 24,
   },
   profileInfoBlock: {
     flex: 1,
@@ -511,7 +710,7 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: '#94A3B8',
     marginTop: 4,
-    maxWidth: 620,
+    maxWidth: 660,
   },
   batchMetaGrid: {
     flexDirection: 'row',
@@ -571,6 +770,21 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.05,
     shadowRadius: 5,
     elevation: 2,
+  },
+  openMonitorBtn: {
+    marginTop: 12,
+    backgroundColor: '#059669',
+    borderRadius: 8,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  openMonitorBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12.5,
+    fontWeight: '800',
   },
   sectionTitle: {
     fontSize: 15,
@@ -680,9 +894,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     marginBottom: 10,
-  },
-  pedCardIcon: {
-    fontSize: 20,
   },
   pedCardTitle: {
     fontSize: 14,

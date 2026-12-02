@@ -1,4 +1,4 @@
-import React, { useState, useContext, useRef } from 'react';
+import React, { useState, useContext, useRef, useEffect } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -37,6 +37,14 @@ const sanitizeDecimalTyping = (raw) => {
 export default function SimulacionScreen({ navigation }) {
   const { user } = useContext(AuthContext);
   const scrollViewRef = useRef(null);
+  const remoteSimTimerRef = useRef(null);
+  const remoteSimSeqRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      if (remoteSimTimerRef.current) clearTimeout(remoteSimTimerRef.current);
+    };
+  }, []);
 
   // Parámetros de Simulación What-If
   const [loteNombre, setLoteNombre] = useState('LOTE-SIM-' + Math.floor(100 + Math.random() * 900));
@@ -64,6 +72,7 @@ export default function SimulacionScreen({ navigation }) {
     simulationService.simularAcidificacion({
       tipoSustrato: 'vaca',
       tipoAzucar: 'lactosa',
+      ratioGlucosa: 0.5,
       masaInoculoG: 18.75,
       temperaturaC: 42,
       volumenMl: 250,
@@ -88,6 +97,7 @@ export default function SimulacionScreen({ navigation }) {
     const temp = parseDecimalInput(nuevaTemp);
     const vol = parseDecimalInput(nuevoVol);
     const azG = parseDecimalInput(nuevaCantAzucar);
+    const ratioGlu = Math.max(0, Math.min(1, (100 - Number(pAz1)) / 100));
 
     if (Number.isNaN(masa) || masa < 0.5 || masa > 500) {
       setErrorValidacion('Masa de inóculo inválida. Debe estar entre 0.5 g y 500 g.');
@@ -126,11 +136,70 @@ export default function SimulacionScreen({ navigation }) {
       azucar2: az2Param,
       proporcion1: pAz1,
       proporcionMezcla: pAz1,
+      ratioGlucosa: ratioGlu,
       masaInoculoG: masa,
       temperaturaC: temp,
       volumenMl: vol,
     });
     setResultado(res);
+
+    // Sincronización con debounce (300ms) con el motor Hill del backend (contratos snake_case reales)
+    if (remoteSimTimerRef.current) clearTimeout(remoteSimTimerRef.current);
+    const reqSeq = ++remoteSimSeqRef.current;
+    remoteSimTimerRef.current = setTimeout(() => {
+      ensayosService
+        .simularRemoto({
+          tipo_sustrato: sustratoFinal,
+          tipo_azucar: azucarFinal,
+          ratio_glucosa: ratioGlu,
+          cantidad_azucar_g: Number.isNaN(azG) ? 0 : azG,
+          masa_inoculo_g: masa,
+          temperatura_c: temp,
+          volumen_ml: vol,
+          intervalo_minutos: 15,
+        })
+        .then((remoto) => {
+          if (reqSeq !== remoteSimSeqRef.current || !remoto) return;
+          const curvaRemota = Array.isArray(remoto.curva) ? remoto.curva : remoto.curvaProyeccion;
+          const corteRemoto = remoto.prediccionCorte || {};
+          const reologiaRemota = remoto.reologia || remoto.prediccionViscosidad || {};
+          const esBufferRemoto = Boolean(corteRemoto.efectoBuffer ?? remoto.efectoBuffer);
+          if (Array.isArray(curvaRemota) && curvaRemota.length > 0) {
+            setResultado((prev) => ({
+              ...prev,
+              efectoBuffer: esBufferRemoto,
+              tiempoEstimadoHoras: esBufferRemoto
+                ? null
+                : (corteRemoto.tiempoCorteHoras ?? prev.tiempoEstimadoHoras),
+              tiempoEstimadoCorteMinutos: esBufferRemoto
+                ? null
+                : (corteRemoto.tiempoCorteMinutos ?? prev.tiempoEstimadoCorteMinutos),
+              viscosidadEstimadaMpaS:
+                reologiaRemota.viscosidadPredichaMpaS ?? prev.viscosidadEstimadaMpaS,
+              diagnosticoReologico:
+                reologiaRemota.diagnostico || corteRemoto.diagnostico_cinetico || prev.diagnosticoReologico,
+              puntos: curvaRemota.map((p) => {
+                const phVal = Number(p.ph ?? p.phPredicho);
+                return {
+                  minutos: p.minutos,
+                  horas: (p.minutos / 60).toFixed(1),
+                  ph: phVal,
+                  temperatura: temp,
+                  brix: p.brix ?? p.indiceRefraccionPredicho ?? prev.brixFinalEsperado,
+                  estado: esBufferRemoto
+                    ? p.minutos >= 360
+                      ? 'Meseta Buffer Estabilizada'
+                      : 'En Fermentación Amortiguada'
+                    : phVal <= 4.52
+                    ? 'Corte Alcanzado'
+                    : 'En Fermentación',
+                };
+              }),
+            }));
+          }
+        })
+        .catch(() => {});
+    }, 300);
   };
 
   const cambiarSustrato = (tipo) => {
@@ -235,10 +304,12 @@ export default function SimulacionScreen({ navigation }) {
   const aplicarPresets = (masaPreset, tempPreset) => {
     setErrorValidacion(null);
     const vol = parseDecimalInput(volumen) || 250;
-    setMasaInoculo(String(masaPreset));
-    setPorcentajeInoculo(String(((masaPreset / vol) * 100).toFixed(1)));
+    const pctPreset = (masaPreset / 250) * 100;
+    const masaEscalada = Math.round(((pctPreset / 100) * vol) * 100) / 100;
+    setMasaInoculo(String(masaEscalada));
+    setPorcentajeInoculo(String(pctPreset.toFixed(1)));
     setTemperatura(String(tempPreset));
-    handleSimular({ nuevaMasa: String(masaPreset), nuevaTemp: String(tempPreset) });
+    handleSimular({ nuevaMasa: String(masaEscalada), nuevaTemp: String(tempPreset) });
   };
 
   const ajustarMasaG = (deltaG) => {
@@ -298,7 +369,9 @@ export default function SimulacionScreen({ navigation }) {
   const handleCrearEnsayoDesdeSimulacion = async () => {
     if (!loteNombre.trim()) {
       setErrorValidacion('Por favor ingrese un código o nombre para el ensayo.');
-      Alert.alert('Código requerido', 'Por favor ingrese un código o nombre para el ensayo.');
+      if (Platform.OS !== 'web') {
+        Alert.alert('Código requerido', 'Por favor ingrese un código o nombre para el ensayo.');
+      }
       return;
     }
 
@@ -309,11 +382,39 @@ export default function SimulacionScreen({ navigation }) {
 
     if (Number.isNaN(masaNum) || Number.isNaN(tempNum) || Number.isNaN(volNum)) {
       setErrorValidacion('Verifique los valores numéricos de inóculo, temperatura y volumen antes de guardar.');
+      scrollToTop(scrollViewRef);
+      return;
+    }
+    if (sustrato === 'otro' && !sustratoPersonalizado.trim()) {
+      setErrorValidacion('Escriba el nombre del sustrato personalizado antes de guardar.');
+      scrollToTop(scrollViewRef);
+      return;
+    }
+    if (tipoAzucar === 'otro' && !azucarPersonalizado.trim()) {
+      setErrorValidacion('Escriba el nombre del azúcar personalizado antes de guardar.');
+      scrollToTop(scrollViewRef);
+      return;
+    }
+    if (tempNum < 20 || tempNum > 52) {
+      setErrorValidacion('La temperatura debe estar en el rango [20 – 52 °C].');
+      scrollToTop(scrollViewRef);
+      return;
+    }
+    if (volNum < 50 || volNum > 5000) {
+      setErrorValidacion('El volumen debe estar en el rango [50 – 5000 mL].');
+      scrollToTop(scrollViewRef);
+      return;
+    }
+    const pctVal = (masaNum / volNum) * 100;
+    if (masaNum < 0.25 || masaNum > 500 || pctVal < 0.5 || pctVal > 15.0) {
+      setErrorValidacion(`El inóculo (${masaNum} g / ${pctVal.toFixed(1)}%) debe estar entre 0.5% y 15.0% del volumen.`);
+      scrollToTop(scrollViewRef);
       return;
     }
 
     try {
       setGuardandoLote(true);
+      setErrorValidacion(null);
 
       const sustratoFinal = (sustrato === 'otro' && sustratoPersonalizado.trim())
         ? sustratoPersonalizado.trim()
@@ -339,11 +440,14 @@ export default function SimulacionScreen({ navigation }) {
         volumen_ml: volNum,
       });
 
+      const trial = nuevoEnsayo?.trial || nuevoEnsayo?.data?.trial || nuevoEnsayo;
+      const loteCod = trial?.lote_id || loteNombre.trim();
+
       const nuevoLoteObj = {
-        id: nuevoEnsayo.id,
-        codigo: loteNombre.trim(),
-        loteId: loteNombre.trim(),
-        lote_id: loteNombre.trim(),
+        id: trial?.id || nuevoEnsayo?.id,
+        codigo: loteCod,
+        loteId: loteCod,
+        lote_id: loteCod,
         usuario_email: user?.email,
         tipoSustrato: sustratoFinal,
         tipo_sustrato: sustratoFinal,
@@ -361,12 +465,13 @@ export default function SimulacionScreen({ navigation }) {
 
       setErrorValidacion(null);
       setLoteCreadoExitoso(nuevoLoteObj);
+      setLoteNombre('LOTE-SIM-' + Math.floor(100 + Math.random() * 900));
       scrollToTop(scrollViewRef);
 
       if (Platform.OS !== 'web') {
         Alert.alert(
           '¡Lote Creado Correctamente!',
-          `El lote "${loteNombre}" se guardó exitosamente bajo tu perfil.`,
+          `El lote "${loteCod}" se guardó exitosamente bajo tu perfil.`,
           [
             {
               text: 'Ir a Monitoreo',
@@ -374,6 +479,7 @@ export default function SimulacionScreen({ navigation }) {
                 navigation.navigate('Monitoreo', {
                   ensayo: nuevoLoteObj,
                   loteId: nuevoLoteObj.loteId,
+                  recienCreado: true,
                 }),
             },
             {
@@ -388,9 +494,14 @@ export default function SimulacionScreen({ navigation }) {
       }
     } catch (err) {
       console.error('Error al guardar ensayo:', err);
-      const serverMsg = err.response?.data?.message || err.message || 'No fue posible guardar el ensayo.';
+      const erroresArr = err.response?.data?.errores;
+      const detalle = Array.isArray(erroresArr) && erroresArr.length > 0 ? ` (${erroresArr.join(' · ')})` : '';
+      const serverMsg = (err.response?.data?.message || err.message || 'No fue posible guardar el ensayo.') + detalle;
       setErrorValidacion(serverMsg);
-      Alert.alert('Error al guardar lote', serverMsg);
+      scrollToTop(scrollViewRef);
+      if (Platform.OS !== 'web') {
+        Alert.alert('Error al guardar lote', serverMsg);
+      }
     } finally {
       setGuardandoLote(false);
     }
@@ -500,6 +611,7 @@ export default function SimulacionScreen({ navigation }) {
                 ['vaca', 'Leche de vaca'],
                 ['avena', 'Bebida de avena'],
                 ['almendra', "Bebida de almendra (Nature's Heart)"],
+                ['chocho', 'Bebida de chocho'],
                 ['soya', 'Bebida de soya'],
                 ['coco', 'Leche de coco'],
                 ['otro', '+ Otro sustrato'],
@@ -560,7 +672,6 @@ export default function SimulacionScreen({ navigation }) {
                 );
               })}
             </View>
-
             {sustrato !== 'vaca' && tipoAzucar === 'lactosa' && (
               <Text style={styles.bioNoteHint}>
                 ℹ️ Nota: La matriz vegetal no contiene lactosa nativa; se modela como lactosa añadida manualmente.
@@ -1001,9 +1112,13 @@ export default function SimulacionScreen({ navigation }) {
           {/* Gráfico Cinético Continuo de Acidificación (Modelo Hill) */}
           <KineticCurveChart
             puntos={resultado.puntos}
-            tiempoCorteMinutos={resultado.tiempoCorteMinutos}
+            tiempoCorteMinutos={resultado.tiempoEstimadoCorteMinutos}
             titulo="Curva Cinética de Acidificación (Hill ULEAM)"
-            subtitulo={`Caída continua de pH vs tiempo hasta corte en pH 4.50 (~${resultado.tiempoCorteHoras} h)`}
+            subtitulo={
+              resultado.efectoBuffer
+                ? 'Efecto buffer activo: meseta estabilizada entre pH 5.0 y 5.3 tras 6-7 h'
+                : `Caída continua de pH vs tiempo hasta corte en pH 4.50 (~${resultado.tiempoEstimadoHoras} h)`
+            }
             defaultSuperponer={superponerOptimo}
           />
 

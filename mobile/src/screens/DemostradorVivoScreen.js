@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   View,
   Text,
@@ -6,7 +6,6 @@ import {
   ScrollView,
   Pressable,
   TextInput,
-  Alert,
 } from 'react-native';
 import theme from '../styles/theme';
 import HeaderBar from '../components/common/HeaderBar';
@@ -14,6 +13,7 @@ import FooterBar from '../components/common/FooterBar';
 import ScreenHeader from '../components/common/ScreenHeader';
 import KineticCurveChart from '../components/common/KineticCurveChart';
 import ScientificIcon from '../components/common/ScientificIcons';
+import ensayosService from '../services/ensayosService';
 
 export default function DemostradorVivoScreen({ navigation }) {
   const [escenarioActivo, setEscenarioActivo] = useState('nominal');
@@ -26,9 +26,49 @@ export default function DemostradorVivoScreen({ navigation }) {
 
   const [inputMin, setInputMin] = useState('240');
   const [inputPh, setInputPh] = useState('4.58');
+  const [errorMsg, setErrorMsg] = useState('');
+  const [recalBackend, setRecalBackend] = useState(null);
+
+  // Sincronizar con /api/ai/recalibrate cada vez que cambian las lecturas
+  useEffect(() => {
+    if (!lecturas || lecturas.length < 2) {
+      setRecalBackend(null);
+      return;
+    }
+    let cancelado = false;
+    const tempProm =
+      lecturas.reduce((acc, l) => acc + (Number(l.temp) || 42.0), 0) / lecturas.length;
+
+    ensayosService
+      .recalibrar({
+        temperatura_c: Number(tempProm.toFixed(1)),
+        masa_inoculo_g: 18.75,
+        volumen_ml: 250,
+        tipo_sustrato: 'vaca',
+        lecturas: lecturas.map((l) => ({
+          minutos: l.min,
+          tiempo_minutos: l.min,
+          ph: l.ph,
+          temperatura: l.temp,
+        })),
+      })
+      .then((res) => {
+        if (!cancelado && res) {
+          setRecalBackend(res);
+        }
+      })
+      .catch(() => {
+        if (!cancelado) setRecalBackend(null);
+      });
+
+    return () => {
+      cancelado = true;
+    };
+  }, [lecturas]);
 
   // Cargar escenarios de prueba en 1 clic
   const cargarEscenario = (tipo) => {
+    setErrorMsg('');
     setEscenarioActivo(tipo);
     if (tipo === 'acelerado') {
       setLecturas([
@@ -62,6 +102,7 @@ export default function DemostradorVivoScreen({ navigation }) {
   };
 
   const reiniciar = () => {
+    setErrorMsg('');
     setLecturas([{ min: 0, ph: 6.25, temp: 42.0 }]);
     setInputMin('60');
     setInputPh('6.00');
@@ -69,21 +110,52 @@ export default function DemostradorVivoScreen({ navigation }) {
   };
 
   const handleAgregarLectura = () => {
-    const m = parseFloat(inputMin);
-    const p = parseFloat(inputPh);
-    if (isNaN(m) || isNaN(p) || p < 3.8 || p > 7.0) {
-      Alert.alert('Valor inválido', 'Ingrese minutos y pH válidos en rango [3.8 – 7.0].');
+    const m = parseFloat(String(inputMin).replace(',', '.'));
+    const p = parseFloat(String(inputPh).replace(',', '.'));
+    if (Number.isNaN(m) || m < 0 || m > 720 || Number.isNaN(p) || p < 3.8 || p > 7.8) {
+      setErrorMsg('⚠️ Ingrese minutos (0–720) y pH válidos en rango [3.80 – 7.80].');
       return;
     }
-    const copia = [...lecturas, { min: m, ph: p, temp: 42.0 }];
+    setErrorMsg('');
+    const tempEscenario =
+      lecturas.length > 0 && Number.isFinite(Number(lecturas[lecturas.length - 1].temp))
+        ? Number(lecturas[lecturas.length - 1].temp)
+        : 42.0;
+    // Evitar duplicados en el mismo minuto: reemplazar si ya existe
+    const copia = [...lecturas];
+    const idxExist = copia.findIndex((l) => l.min === m);
+    if (idxExist >= 0) {
+      copia[idxExist] = { ...copia[idxExist], ph: p };
+    } else {
+      copia.push({ min: m, ph: p, temp: tempEscenario });
+    }
     copia.sort((a, b) => a.min - b.min);
     setLecturas(copia);
     setInputMin(String(m + 30));
     setInputPh(String(Math.max(4.0, Number((p - 0.25).toFixed(2)))));
   };
 
-  // Cálculo de Recalibración Dinámica
-  const calcularRecalibracion = () => {
+  // Cálculo de Recalibración Dinámica (prioriza backend Hill; respaldo local corregido)
+  const rec = useMemo(() => {
+    if (recalBackend && (recalBackend.tiempoCorteRecalibradoMinutos !== undefined || recalBackend.prediccionCorte)) {
+      const pc = recalBackend.prediccionCorte || {};
+      const minutos = Number(recalBackend.tiempoCorteRecalibradoMinutos ?? pc.tiempoCorteRecalibradoMinutos ?? 255);
+      const horas = Number(recalBackend.tiempoCorteRecalibradoHoras ?? pc.tiempoCorteRecalibradoHoras ?? (minutos / 60)).toFixed(2);
+      const dif = Number(recalBackend.deltaMinutos ?? pc.diferenciaMinutos ?? recalBackend.desviacionMinutos ?? 0);
+      const ritmo = Number(recalBackend.factorVelocidadKinetic ?? pc.razonVelocidad ?? recalBackend.factorVelocidad ?? 1.0).toFixed(2);
+      return {
+        horas,
+        minutos,
+        dif,
+        ritmo,
+        confianza: pc.confianzaEstimacion || recalBackend.nivelConfianza || 'Hill Backend',
+        diag: recalBackend.diagnostico || pc.diagnostico || recalBackend.mensaje || 'Recalibración Hill en vivo.',
+        curva: Array.isArray(recalBackend.curvaRecalibrada)
+          ? recalBackend.curvaRecalibrada
+          : (Array.isArray(recalBackend.curvaCompleta) ? recalBackend.curvaCompleta : null),
+      };
+    }
+
     if (lecturas.length < 2) {
       return {
         horas: '4.25',
@@ -92,18 +164,32 @@ export default function DemostradorVivoScreen({ navigation }) {
         ritmo: '1.00',
         confianza: 'Teórica (±30 min)',
         diag: 'A la espera de lecturas intermedias para calibrar en vuelo.',
+        curva: null,
       };
     }
     const t0 = lecturas[0];
     const tk = lecturas[lecturas.length - 1];
+
+    if (tk.ph <= 4.50) {
+      return {
+        horas: (tk.min / 60).toFixed(2),
+        minutos: tk.min,
+        dif: tk.min - 255,
+        ritmo: '1.00',
+        confianza: 'Corte Alcanzado (100%)',
+        diag: '🛑 ¡Corte crítico pH 4.50 alcanzado! Fin de incubación.',
+        curva: null,
+      };
+    }
+
     const deltaT = tk.min - t0.min;
     const deltaPh = t0.ph - tk.ph;
     const tasa = deltaT > 0 && deltaPh > 0 ? deltaPh / deltaT : 0.0068;
     const phRestante = Math.max(0, tk.ph - 4.50);
-    const minRestantes = Math.max(1, Math.round(phRestante / (tasa || 0.0068)));
+    const minRestantes = Math.max(1, Math.round(phRestante / tasa));
     const corteEstimado = tk.min + minRestantes;
     const dif = corteEstimado - 255;
-    const ritmo = parseFloat(((deltaPh / (deltaT || 1)) / 0.0068).toFixed(2));
+    const ritmo = Number(((deltaPh / (deltaT || 1)) / 0.0068).toFixed(2));
 
     let diag = 'Acidificación a ritmo estándar de Hill (4.25 h).';
     if (dif < -5) diag = `⚡ Acidificación acelerada (${Math.abs(dif)} min antes del tiempo nominal).`;
@@ -113,13 +199,27 @@ export default function DemostradorVivoScreen({ navigation }) {
       horas: (corteEstimado / 60).toFixed(2),
       minutos: corteEstimado,
       dif,
-      ritmo: ritmo.toFixed(2),
+      ritmo: (ritmo > 0 ? ritmo : 1.0).toFixed(2),
       confianza: lecturas.length >= 4 ? 'Muy Alta (±5 min)' : 'Alta (±12 min)',
       diag,
+      curva: null,
     };
-  };
+  }, [recalBackend, lecturas]);
 
-  const rec = calcularRecalibracion();
+  const curvaChart = useMemo(() => {
+    if (rec.curva && rec.curva.length > 0) return rec.curva;
+    const tFin = Math.max(rec.minutos || 255, lecturas[lecturas.length - 1]?.min || 255);
+    const pts = [];
+    const ph0 = lecturas[0]?.ph || 6.25;
+    for (let m = 0; m <= tFin + 30; m += 30) {
+      const f = Math.min(m / Math.max(tFin, 1), 1);
+      pts.push({
+        minutos: m,
+        ph: Number((ph0 - (ph0 - 4.5) * Math.pow(f, 1.8)).toFixed(2)),
+      });
+    }
+    return pts;
+  }, [rec, lecturas]);
 
   return (
     <View style={styles.screen}>
@@ -225,19 +325,18 @@ export default function DemostradorVivoScreen({ navigation }) {
         titulo={`Curva Dinámica en Vivo: Escenario ${escenarioActivo.toUpperCase()}`}
         subtitulo={`Puntos observados en el demostrador con recálculo dinámico hacia corte 4.50 (~${rec.horas} h)`}
         tiempoCorteMinutos={rec.minutos}
-        lecturasReales={lecturas.map((l) => ({ minutos: l.min, ph: l.ph }))}
-        puntos={[
-          { minutos: 0, ph: 6.25 },
-          { minutos: 60, ph: 5.95 },
-          { minutos: 120, ph: 5.40 },
-          { minutos: 180, ph: 4.85 },
-          { minutos: rec.minutos || 255, ph: 4.50 },
-        ]}
+        lecturasReales={lecturas.map((l) => ({ minutos: l.min, ph: l.ph, temperatura: l.temp }))}
+        puntos={curvaChart}
       />
 
       {/* Inyectar Lectura Manual en Vivo */}
       <View style={styles.card}>
         <Text style={styles.sectionTitle}>➕ Inyectar Lectura Experimental en Vivo:</Text>
+        {errorMsg ? (
+          <View style={{ backgroundColor: '#FEE2E2', borderColor: '#F87171', borderWidth: 1, borderRadius: 8, padding: 10, marginBottom: 10 }}>
+            <Text style={{ color: '#991B1B', fontSize: 12, fontWeight: '600' }}>{errorMsg}</Text>
+          </View>
+        ) : null}
         <View style={styles.inputsRow}>
           <View style={styles.inputCol}>
             <Text style={styles.inputLabel}>Minutos</Text>

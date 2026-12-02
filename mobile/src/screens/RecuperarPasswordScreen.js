@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -19,6 +19,7 @@ import theme from '../styles/theme';
 
 export default function RecuperarPasswordScreen({ navigation }) {
   const scrollViewRef = useRef(null);
+  const redirectTimerRef = useRef(null);
   const [paso, setPaso] = useState(1); // 1 = Solicitar token, 2 = Restablecer con token
   const [email, setEmail] = useState('');
   const [token, setToken] = useState('');
@@ -36,6 +37,12 @@ export default function RecuperarPasswordScreen({ navigation }) {
     scrollToTop(scrollViewRef);
   };
 
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
+    };
+  }, []);
+
   // Paso 1: Solicitar token
   const handleSolicitarToken = async () => {
     const cleanEmail = email.trim();
@@ -50,15 +57,15 @@ export default function RecuperarPasswordScreen({ navigation }) {
       setSuccessMsg('');
 
       const res = await authService.forgotPassword(cleanEmail);
-      setSuccessMsg(res.message || 'Si la cuenta existe, se ha generado el enlace de restablecimiento.');
-      scrollToTop(scrollViewRef);
-
       if (res.data?.dev_token) {
         setDevTokenSugerido(res.data.dev_token);
         setToken(res.data.dev_token);
+        setSuccessMsg('Cuenta verificada. Ahora ingrese su nueva contraseña.');
+        scrollToTop(scrollViewRef);
+        setPaso(2);
+      } else {
+        mostrarError('⚠️ No se encontró una cuenta activa registrada con ese correo o usuario.');
       }
-
-      setPaso(2);
     } catch (error) {
       console.warn('[RecuperarPasswordScreen] Error solicitar:', error);
       const serverMsg = error.response?.data?.message;
@@ -99,7 +106,7 @@ export default function RecuperarPasswordScreen({ navigation }) {
 
       setSuccessMsg(res.message || '¡Contraseña restablecida exitosamente! Redirigiendo...');
       scrollToTop(scrollViewRef);
-      setTimeout(() => {
+      redirectTimerRef.current = setTimeout(() => {
         navigation.navigate('Login');
       }, 1500);
     } catch (error) {
@@ -200,7 +207,7 @@ export default function RecuperarPasswordScreen({ navigation }) {
                   ) : (
                     <View style={styles.btnRowFlex}>
                       <ScientificIcon name="spark" size={16} color="#FFFFFF" style={{ marginRight: 8 }} />
-                      <Text style={styles.primaryButtonText}>Generar Token de Recuperación</Text>
+                      <Text style={styles.primaryButtonText}>Continuar</Text>
                     </View>
                   )}
                 </Pressable>
@@ -215,33 +222,32 @@ export default function RecuperarPasswordScreen({ navigation }) {
             ) : (
               // PASO 2: Ingreso de token y nueva contraseña
               <View>
-                <Text style={styles.stepTitle}>Paso 2: Restablecer Contraseña</Text>
+                <Text style={styles.stepTitle}>Paso 2: Nueva Contraseña</Text>
                 <Text style={styles.stepSubtitle}>
-                  Ingrese el token recibido y defina una nueva contraseña segura (mínimo 6 caracteres).
+                  Defina su nueva contraseña segura (mínimo 6 caracteres) para recuperar el acceso.
                 </Text>
 
                 {devTokenSugerido ? (
                   <View style={styles.tokenNoticeBox}>
-                    <Text style={styles.tokenNoticeTitle}>🔑 Token generado para entorno de laboratorio:</Text>
-                    <Text style={styles.tokenNoticeCode}>{devTokenSugerido}</Text>
-                    <Text style={styles.tokenNoticeSub}>Se ha autorellenado automáticamente en el campo inferior.</Text>
+                    <Text style={styles.tokenNoticeTitle}>✓ Cuenta verificada: {email.trim()}</Text>
+                    <Text style={styles.tokenNoticeSub}>Ingrese y confirme su nueva contraseña a continuación.</Text>
                   </View>
-                ) : null}
-
-                <View style={styles.inputGroup}>
-                  <Text style={styles.label}>Token de Recuperación</Text>
-                  <TextInput
-                    style={styles.input}
-                    placeholder="Ingrese el código o token de 64 caracteres"
-                    placeholderTextColor={theme.colors.textMuted}
-                    autoCapitalize="none"
-                    value={token}
-                    onChangeText={(t) => {
-                      setToken(t);
-                      setErrorMsg('');
-                    }}
-                  />
-                </View>
+                ) : (
+                  <View style={styles.inputGroup}>
+                    <Text style={styles.label}>Token de Recuperación</Text>
+                    <TextInput
+                      style={styles.input}
+                      placeholder="Ingrese el código o token de recuperación"
+                      placeholderTextColor={theme.colors.textMuted}
+                      autoCapitalize="none"
+                      value={token}
+                      onChangeText={(t) => {
+                        setToken(t);
+                        setErrorMsg('');
+                      }}
+                    />
+                  </View>
+                )}
 
                 <View style={styles.inputGroup}>
                   <View style={styles.labelRow}>

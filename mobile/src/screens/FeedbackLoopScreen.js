@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useContext, useRef } from 'react';
 import {
   View,
   Text,
@@ -7,21 +7,32 @@ import {
   Pressable,
   TextInput,
   ActivityIndicator,
-  Alert,
 } from 'react-native';
+import { AuthContext } from '../context/AuthContext';
+import api from '../services/api';
 import ensayosService from '../services/ensayosService';
+import { scrollToTop } from '../utils/scrollHelper';
 import theme from '../styles/theme';
 import HeaderBar from '../components/common/HeaderBar';
 import FooterBar from '../components/common/FooterBar';
 import ScreenHeader from '../components/common/ScreenHeader';
-import RheologyMeter from '../components/common/RheologyMeter';
 import ScientificIcon from '../components/common/ScientificIcons';
 
+const parseDecimal = (val) => parseFloat(String(val ?? '').replace(',', '.'));
+
 export default function FeedbackLoopScreen({ navigation }) {
+  const { user } = useContext(AuthContext);
+  const scrollViewRef = useRef(null);
+  const rolUsuario = String(user?.rol || '').toLowerCase();
+  const esAutorizadoFeedback = ['admin', 'administrador', 'investigador', 'docente'].includes(rolUsuario);
+
+  const [datasetResumen, setDatasetResumen] = useState(null);
   const [loteId, setLoteId] = useState('LOTE-EXP-2026-001');
+  const [sustrato, setSustrato] = useState('vaca');
   const [viscosidadFinal, setViscosidadFinal] = useState('2615');
   const [tempReal, setTempReal] = useState('42.0');
   const [masaInoculo, setMasaInoculo] = useState('18.75');
+  const [volumenMl, setVolumenMl] = useState('250');
 
   const [mostrarPegado, setMostrarPegado] = useState(false);
   const [textoPegado, setTextoPegado] = useState('');
@@ -37,11 +48,32 @@ export default function FeedbackLoopScreen({ navigation }) {
   const [resultadoEntrenamiento, setResultadoEntrenamiento] = useState(null);
   const [errorMsg, setErrorMsg] = useState('');
 
+  useEffect(() => {
+    let mounted = true;
+    api.get('/ai/dataset')
+      .then((res) => {
+        if (mounted && res?.data?.success) {
+          setDatasetResumen(res.data.data?.resumenAprendizaje || null);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const mostrarError = (msg) => {
+    setErrorMsg(msg);
+    scrollToTop(scrollViewRef);
+  };
+
   const cargarLoteEjemplo = () => {
     setLoteId('LOTE-EXP-CHV-' + Math.floor(100 + Math.random() * 900));
+    setSustrato('vaca');
     setViscosidadFinal('2630');
     setTempReal('42.0');
     setMasaInoculo('18.75');
+    setVolumenMl('250');
     setFilas([
       { min: '0', ph: '6.30', temp: '42.0', brix: '10.5' },
       { min: '60', ph: '6.05', temp: '42.0', brix: '8.8' },
@@ -56,7 +88,7 @@ export default function FeedbackLoopScreen({ navigation }) {
   const procesarTextoPegado = () => {
     const raw = textoPegado.trim();
     if (!raw) {
-      Alert.alert('Texto vacío', 'Pegue los datos separados por coma o tabulación.');
+      setErrorMsg('⚠️ Pegue los datos separados por coma o tabulación.');
       return;
     }
 
@@ -77,10 +109,11 @@ export default function FeedbackLoopScreen({ navigation }) {
     }
 
     if (nuevasFilas.length < 2) {
-      Alert.alert('Datos insuficientes', 'Se requieren al menos 2 lecturas numéricas válidas.');
+      setErrorMsg('⚠️ Se requieren al menos 2 lecturas numéricas válidas.');
       return;
     }
 
+    setErrorMsg('');
     setFilas(nuevasFilas);
     setMostrarPegado(false);
     setTextoPegado('');
@@ -93,9 +126,10 @@ export default function FeedbackLoopScreen({ navigation }) {
 
   const eliminarFila = (idx) => {
     if (filas.length <= 2) {
-      Alert.alert('Mínimo de lecturas', 'Se necesitan al menos 2 lecturas cronológicas para entrenar.');
+      setErrorMsg('⚠️ Se necesitan al menos 2 lecturas cronológicas para entrenar el modelo.');
       return;
     }
+    setErrorMsg('');
     setFilas(filas.filter((_, i) => i !== idx));
   };
 
@@ -109,43 +143,70 @@ export default function FeedbackLoopScreen({ navigation }) {
     setErrorMsg('');
     setResultadoEntrenamiento(null);
 
+    if (!esAutorizadoFeedback) {
+      mostrarError('🔒 Tu cuenta tiene rol "Estudiante". Solo cuentas de Docente, Investigador o Administrador pueden incorporar lotes al Feedback Loop del modelo.');
+      return;
+    }
+
     const loteClean = loteId.trim();
-    const visc = parseFloat(viscosidadFinal);
-    const temp = parseFloat(tempReal);
-    const masa = parseFloat(masaInoculo);
+    const visc = parseDecimal(viscosidadFinal);
+    const temp = parseDecimal(tempReal);
+    const masa = parseDecimal(masaInoculo);
+    const vol = parseDecimal(volumenMl);
 
     if (!loteClean) {
-      setErrorMsg('⚠️ Ingrese un código o identificador para el lote.');
+      mostrarError('⚠️ Ingrese un código o identificador para el lote.');
       return;
     }
-    if (isNaN(visc) || visc < 150 || visc > 5500) {
-      setErrorMsg('⚠️ Ingrese una viscosidad final válida (protocolo Dr. Santacruz: [150 – 5500 mPa·s]).');
+    if (Number.isNaN(visc) || visc < 50 || visc > 5500) {
+      mostrarError('⚠️ Ingrese una viscosidad final válida (rango científico aceptado: [50 – 5500 mPa·s]).');
       return;
     }
-    if (isNaN(temp) || temp < 20 || temp > 52) {
-      setErrorMsg('⚠️ Temperatura fuera de rango biológico [20 – 52 °C].');
+    if (Number.isNaN(temp) || temp < 20 || temp > 52) {
+      mostrarError('⚠️ Temperatura fuera de rango biológico [20 – 52 °C].');
       return;
     }
-    if (isNaN(masa) || masa < 0.5 || masa > 37.5) {
-      setErrorMsg('⚠️ Masa de inóculo fuera de rango [0.5 – 37.5 g].');
+    if (Number.isNaN(vol) || vol < 50 || vol > 5000) {
+      mostrarError('⚠️ Volumen fuera de rango [50 – 5000 mL].');
+      return;
+    }
+    if (Number.isNaN(masa) || masa < 0.25 || masa > 500) {
+      mostrarError('⚠️ Masa de inóculo fuera de rango [0.25 – 500 g].');
       return;
     }
 
     const lecturasMapeadas = [];
+    const minutosVistos = new Set();
     for (let i = 0; i < filas.length; i++) {
       const f = filas[i];
-      const m = parseFloat(f.min);
-      const p = parseFloat(f.ph);
-      const t = parseFloat(f.temp) || temp;
-      const bx = f.brix ? parseFloat(f.brix) : null;
+      const m = parseDecimal(f.min);
+      const p = parseDecimal(f.ph);
+      const tParsed = parseDecimal(f.temp);
+      const t = Number.isFinite(tParsed) ? tParsed : temp;
+      const bx = f.brix && String(f.brix).trim() !== '' ? parseDecimal(f.brix) : null;
 
-      if (isNaN(m) || isNaN(p) || p < 3.8 || p > 7.2) {
-        setErrorMsg(`⚠️ Lectura en fila ${i + 1} inválida: el pH debe estar entre 3.80 y 7.20.`);
+      if (Number.isNaN(m) || m < 0 || m > 720) {
+        mostrarError(`⚠️ Lectura en fila ${i + 1} inválida: los minutos deben estar entre 0 y 720.`);
+        return;
+      }
+      if (minutosVistos.has(m)) {
+        mostrarError(`⚠️ Minuto duplicado (${m} min) en la fila ${i + 1}. Cada lectura debe tener un minuto único.`);
+        return;
+      }
+      minutosVistos.add(m);
+
+      if (Number.isNaN(p) || p < 3.8 || p > 7.8) {
+        mostrarError(`⚠️ Lectura en fila ${i + 1} inválida: el pH debe estar entre 3.80 y 7.80.`);
+        return;
+      }
+      if (bx !== null && (Number.isNaN(bx) || bx < 3.0 || bx > 22.0)) {
+        mostrarError(`⚠️ Lectura en fila ${i + 1} inválida: °Brix debe estar entre 3.0 y 22.0 (o dejar vacío).`);
         return;
       }
 
       lecturasMapeadas.push({
         tiempo_minutos: m,
+        minutos: m,
         ph: p,
         temperatura: t,
         indice_refraccion: bx,
@@ -156,27 +217,46 @@ export default function FeedbackLoopScreen({ navigation }) {
       setEnviando(true);
       const payload = {
         lote_id: loteClean,
+        tipo_sustrato: sustrato,
         temperatura_c: temp,
         masa_inoculo_g: masa,
-        volumen_ml: 250,
+        volumen_ml: vol,
         viscosidad_final: visc,
         lecturas: lecturasMapeadas,
       };
 
       const res = await ensayosService.enviarFeedbackBatch(payload);
       if (res && res.success) {
+        const d = res.data || {};
+        const met = d.metricas_modelo_actualizadas || d.metricas_modelo || null;
         setResultadoEntrenamiento({
-          lote: res.data?.lote_id || loteClean,
-          muestras: res.data?.muestras_agregadas || lecturasMapeadas.length,
-          metricas: res.data?.metricas_modelo || null,
+          lote: d.lote_id || loteClean,
+          muestras: d.muestras_incorporadas || d.muestras_agregadas || lecturasMapeadas.length,
+          r2: met?.metricasValidacion?.rCuadrado ?? met?.r2 ?? null,
+          rmse: met?.metricasValidacion?.rmse ?? met?.rmse ?? null,
+          mae: met?.metricasValidacion?.mae ?? met?.mae ?? null,
+          totalMuestras: met?.datasetInfo?.totalMuestras ?? null,
         });
+        if (d.total_lotes_aprendidos !== undefined) {
+          setDatasetResumen({
+            muestrasNuevas: d.total_muestras_dataset,
+            lotesNuevos: d.total_lotes_aprendidos,
+          });
+        }
+        scrollToTop(scrollViewRef);
       } else {
-        setErrorMsg('⚠️ ' + (res?.message || 'Error al incorporar lote en la IA.'));
+        mostrarError('⚠️ ' + (res?.message || 'Error al incorporar lote en la IA.'));
       }
     } catch (err) {
       console.warn('[FeedbackLoop] Error:', err);
-      const msg = err.response?.data?.message || 'No fue posible registrar el lote en el Feedback Loop.';
-      setErrorMsg('⚠️ ' + msg);
+      if (err.response?.status === 403) {
+        mostrarError('🔒 Acceso restringido: solo cuentas con rol Docente, Investigador o Administrador pueden enviar lotes al Feedback Loop.');
+      } else {
+        const erroresArr = err.response?.data?.errores;
+        const detalle = Array.isArray(erroresArr) && erroresArr.length > 0 ? ` (${erroresArr.join(' · ')})` : '';
+        const msg = (err.response?.data?.message || 'No fue posible registrar el lote en el Feedback Loop.') + detalle;
+        mostrarError('⚠️ ' + msg);
+      }
     } finally {
       setEnviando(false);
     }
@@ -186,6 +266,7 @@ export default function FeedbackLoopScreen({ navigation }) {
     <View style={styles.screen}>
       <HeaderBar navigation={navigation} activeTab="FeedbackLoop" />
       <ScrollView
+        ref={scrollViewRef}
         style={styles.scrollView}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
@@ -198,6 +279,22 @@ export default function FeedbackLoopScreen({ navigation }) {
             icon="brain"
             navigation={navigation}
           />
+
+          {datasetResumen ? (
+            <View style={{ backgroundColor: '#F0F9FF', borderWidth: 1, borderColor: '#BAE6FD', borderRadius: 10, padding: 12, marginBottom: 12 }}>
+              <Text style={{ fontSize: 12, fontWeight: '700', color: '#0369A1' }}>
+                📊 Dataset sincronizado en la nube: {datasetResumen.muestrasNuevas || 0} lecturas de retroalimentación ({datasetResumen.lotesNuevos || 0} lotes adicionales) + base experimental ULEAM.
+              </Text>
+            </View>
+          ) : null}
+
+          {!esAutorizadoFeedback ? (
+            <View style={{ backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#FDE68A', borderRadius: 10, padding: 12, marginBottom: 12 }}>
+              <Text style={{ fontSize: 12, fontWeight: '700', color: '#92400E' }}>
+                🔒 Modo consulta (rol Estudiante): puedes explorar el formulario, pero el envío de nuevos lotes al entrenamiento del modelo está restringido a cuentas de Docente, Investigador o Administrador.
+              </Text>
+            </View>
+          ) : null}
 
       {/* Botones de Acción Rápida */}
       <View style={styles.topActionsRow}>
@@ -222,7 +319,11 @@ export default function FeedbackLoopScreen({ navigation }) {
         <View style={styles.pegadoCard}>
           <Text style={styles.pegadoTitle}>📥 Pegar Valores de Excel o CSV:</Text>
           <Text style={styles.pegadoHint}>
-            Columnas: <code>minutos, pH, temperatura, °Brix (opcional)</code> separados por coma o tabulación.
+            Columnas:{' '}
+            <Text style={{ fontFamily: 'monospace', fontWeight: '700' }}>
+              minutos, pH, temperatura, °Brix (opcional)
+            </Text>{' '}
+            separados por coma o tabulación.
           </Text>
           <TextInput
             style={styles.pegadoTextArea}
@@ -249,7 +350,10 @@ export default function FeedbackLoopScreen({ navigation }) {
         <View style={styles.successBox}>
           <Text style={styles.successTitle}>🎉 ¡Lote Incorporado al Modelo Exitosamente!</Text>
           <Text style={styles.successDesc}>
-            Se agregaron {resultadoEntrenamiento.muestras} muestras experimentales del lote "{resultadoEntrenamiento.lote}". El modelo biofísico Hill ha sido recalibrado en vivo.
+            Se agregaron {resultadoEntrenamiento.muestras} muestras experimentales del lote "{resultadoEntrenamiento.lote}".
+            {resultadoEntrenamiento.r2 !== null
+              ? ` Métricas actualizadas: R² = ${Number(resultadoEntrenamiento.r2).toFixed(4)} • RMSE = ${Number(resultadoEntrenamiento.rmse).toFixed(4)} • MAE = ${Number(resultadoEntrenamiento.mae).toFixed(4)}${resultadoEntrenamiento.totalMuestras ? ` (${resultadoEntrenamiento.totalMuestras} muestras totales)` : ''}.`
+              : ' El modelo biofísico Hill ha sido recalibrado en vivo.'}
           </Text>
         </View>
       ) : null}
@@ -257,6 +361,27 @@ export default function FeedbackLoopScreen({ navigation }) {
       {/* Parámetros del Lote */}
       <View style={styles.card}>
         <Text style={styles.sectionTitle}>1. Parámetros del Lote Concluido</Text>
+
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
+          {['vaca', 'avena', 'almendra', 'soya', 'chocho', 'coco'].map((s) => (
+            <Pressable
+              key={s}
+              style={{
+                paddingVertical: 6,
+                paddingHorizontal: 10,
+                borderRadius: 6,
+                borderWidth: 1,
+                borderColor: sustrato === s ? '#0284C7' : '#CBD5E1',
+                backgroundColor: sustrato === s ? '#E0F2FE' : '#F8FAFC',
+              }}
+              onPress={() => setSustrato(s)}
+            >
+              <Text style={{ fontSize: 11, fontWeight: '700', color: sustrato === s ? '#0369A1' : '#64748B' }}>
+                {s.toUpperCase()}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
 
         <View style={styles.row}>
           <View style={styles.col}>
@@ -301,6 +426,17 @@ export default function FeedbackLoopScreen({ navigation }) {
               onChangeText={setMasaInoculo}
               keyboardType="numeric"
               placeholder="18.75"
+            />
+          </View>
+
+          <View style={styles.col}>
+            <Text style={styles.label}>Volumen (mL)</Text>
+            <TextInput
+              style={styles.input}
+              value={volumenMl}
+              onChangeText={setVolumenMl}
+              keyboardType="numeric"
+              placeholder="250"
             />
           </View>
         </View>

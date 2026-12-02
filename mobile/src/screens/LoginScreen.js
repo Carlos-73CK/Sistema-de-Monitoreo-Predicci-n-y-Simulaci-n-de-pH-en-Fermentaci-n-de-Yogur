@@ -13,14 +13,14 @@ import {
 } from 'react-native';
 import { AuthContext } from '../context/AuthContext';
 import authService from '../services/authService';
-import { getSavedBaseUrl, setCustomBaseUrl, DEFAULT_HOST_IP } from '../services/api';
+import { getBaseUrl, getSavedBaseUrl, setCustomBaseUrl, DEFAULT_HOST_IP } from '../services/api';
 import { scrollToTop } from '../utils/scrollHelper';
 import FooterBar from '../components/common/FooterBar';
 import ScientificIcon from '../components/common/ScientificIcons';
 import theme from '../styles/theme';
 
 export default function LoginScreen({ navigation }) {
-  const { login, userToken } = useContext(AuthContext);
+  const { login } = useContext(AuthContext);
   const [identificador, setIdentificador] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -41,12 +41,20 @@ export default function LoginScreen({ navigation }) {
   const [serverUrlInput, setServerUrlInput] = useState('');
   const [currentServerUrl, setCurrentServerUrl] = useState('');
   const [serverStatusMsg, setServerStatusMsg] = useState('');
+  const [serverOnline, setServerOnline] = useState(null); // null = verificando, true = online, false = offline
+
+  const verifyServerHealth = async () => {
+    setServerOnline(null);
+    const ok = await authService.checkHealth();
+    setServerOnline(ok);
+  };
 
   useEffect(() => {
     const loadUrl = async () => {
       const url = await getSavedBaseUrl();
       setCurrentServerUrl(url);
       setServerUrlInput(url);
+      await verifyServerHealth();
     };
     loadUrl();
     authService.getSavedProfiles().then(setSavedProfiles).catch(() => {});
@@ -68,18 +76,19 @@ export default function LoginScreen({ navigation }) {
     const saved = await setCustomBaseUrl(urlToSave);
     setCurrentServerUrl(saved);
     setServerUrlInput(saved);
-    setServerStatusMsg('✓ Servidor actualizado correctamente.');
+    const ok = await authService.checkHealth();
+    setServerOnline(ok);
+    setServerStatusMsg(ok ? '✓ Servidor conectado correctamente.' : '⚠️ URL guardada, pero el servidor no respondió.');
     setTimeout(() => {
       setShowServerModal(false);
       setServerStatusMsg('');
-    }, 800);
+    }, 900);
   };
 
-  const quickFillAndLogin = (userId, userPassword) => {
+  const quickFillEmail = (userId) => {
     setIdentificador(userId);
-    setPassword(userPassword);
+    setPassword('');
     setErrorMsg('');
-    doLogin(userId, userPassword, true);
   };
 
   const doLogin = async (overrideId, overridePassword, skipSaveFlag = false) => {
@@ -104,7 +113,6 @@ export default function LoginScreen({ navigation }) {
             username: res.data.user?.username,
             email: res.data.user?.email || idToUse,
             rol: res.data.user?.rol || 'investigador',
-            password: passToUse,
           });
           setSavedProfiles(updated);
         }
@@ -136,19 +144,6 @@ export default function LoginScreen({ navigation }) {
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
       >
-        {/* Barra Superior con Retorno al Panel Principal (solo si ya tiene sesión activa) */}
-        {userToken ? (
-          <View style={styles.topNavRow}>
-            <Pressable
-              style={styles.backHomeBtn}
-              onPress={() => navigation.navigate('Dashboard')}
-            >
-              <ScientificIcon name="home" size={14} color="#1D4ED8" style={{ marginRight: 6 }} />
-              <Text style={styles.backHomeText}>Volver al Panel Principal</Text>
-            </Pressable>
-          </View>
-        ) : null}
-
         <View style={styles.formWrapper}>
           {/* Header Institucional */}
           <View style={styles.header}>
@@ -165,34 +160,51 @@ export default function LoginScreen({ navigation }) {
               Modelado Biofísico No Lineal (Hill) y Monitoreo de Fermentación Láctea con Inóculo Chivería.
             </Text>
 
-            {/* Pastilla de Conexión y Estado del Servidor */}
+            {/* Pastilla de Conexión y Estado Real del Servidor */}
             <Pressable
               style={styles.serverBadgeRow}
               onPress={() => setShowServerModal(true)}
             >
               <View style={styles.serverBadgeLeft}>
-                <View style={styles.onlineDot} />
+                <View
+                  style={[
+                    styles.onlineDot,
+                    {
+                      backgroundColor:
+                        serverOnline === true
+                          ? '#10B981'
+                          : serverOnline === false
+                          ? '#EF4444'
+                          : '#F59E0B',
+                    },
+                  ]}
+                />
                 <Text style={styles.serverBadgeText}>
-                  Servidor: {currentServerUrl ? currentServerUrl.replace('/api', '') : '192.168.0.109:5000'}
+                  {serverOnline === true
+                    ? 'Conectado: '
+                    : serverOnline === false
+                    ? 'Sin conexión: '
+                    : 'Verificando: '}
+                  {currentServerUrl ? currentServerUrl.replace('/api', '') : getBaseUrl().replace('/api', '')}
                 </Text>
               </View>
-              <Text style={styles.serverBadgeAction}>[⚙️ Cambiar IP]</Text>
+              <Text style={styles.serverBadgeAction}>[⚙️ Configurar]</Text>
             </Pressable>
           </View>
 
-          {/* Cuentas recordadas con 1-Clic SOLO en este dispositivo */}
+          {/* Cuentas recordadas en este dispositivo (autocompletado seguro sin contraseña guardada) */}
           {savedProfiles.length > 0 && (
             <View style={styles.quickAccessCard}>
               <View style={styles.qaHeaderRow}>
                 <ScientificIcon name="spark" size={14} color="#0369A1" style={{ marginRight: 6 }} />
-                <Text style={styles.quickAccessTitle}>Cuentas guardadas en este dispositivo (1-Clic):</Text>
+                <Text style={styles.quickAccessTitle}>Cuentas recordadas en este dispositivo (autocompletar):</Text>
               </View>
               <View style={styles.quickButtonsCol}>
                 {savedProfiles.map((prof) => (
                   <View key={prof.email} style={styles.savedAccountRow}>
                     <Pressable
                       style={[styles.quickButton, { flex: 1 }]}
-                      onPress={() => quickFillAndLogin(prof.email, prof.password)}
+                      onPress={() => quickFillEmail(prof.email)}
                       disabled={cargando}
                     >
                       <ScientificIcon name="user" size={15} color="#0369A1" style={{ marginRight: 8 }} />
@@ -217,6 +229,48 @@ export default function LoginScreen({ navigation }) {
               </View>
             </View>
           )}
+
+          {/* Tarjeta de Correos Institucionales de Referencia (sin contraseñas embebidas) */}
+          <View style={styles.quickAccessCard}>
+            <View style={styles.qaHeaderRow}>
+              <ScientificIcon name="spark" size={14} color="#0369A1" style={{ marginRight: 6 }} />
+              <Text style={styles.quickAccessTitle}>Correos de Laboratorio (autocompletar usuario):</Text>
+            </View>
+            <View style={styles.quickButtonsCol}>
+              <Pressable
+                style={styles.quickButton}
+                onPress={() => quickFillEmail('dr.santacruz@uleam.edu.ec')}
+                disabled={cargando}
+              >
+                <ScientificIcon name="microscope" size={15} color="#0369A1" style={{ marginRight: 8 }} />
+                <Text style={styles.quickButtonText}>
+                  Dr. Stalin Santacruz — dr.santacruz@uleam.edu.ec
+                </Text>
+              </Pressable>
+
+              <Pressable
+                style={styles.quickButton}
+                onPress={() => quickFillEmail('carlos.delgado@uleam.edu.ec')}
+                disabled={cargando}
+              >
+                <ScientificIcon name="user" size={15} color="#0369A1" style={{ marginRight: 8 }} />
+                <Text style={styles.quickButtonText}>
+                  Carlos Delgado — carlos.delgado@uleam.edu.ec
+                </Text>
+              </Pressable>
+
+              <Pressable
+                style={styles.quickButton}
+                onPress={() => quickFillEmail('estudiante@uleam.edu.ec')}
+                disabled={cargando}
+              >
+                <ScientificIcon name="dna" size={15} color="#0369A1" style={{ marginRight: 8 }} />
+                <Text style={styles.quickButtonText}>
+                  Estudiante ULEAM — estudiante@uleam.edu.ec
+                </Text>
+              </Pressable>
+            </View>
+          </View>
 
           {/* Tarjeta del Formulario */}
           <View style={styles.formCard}>
@@ -294,7 +348,7 @@ export default function LoginScreen({ navigation }) {
                 ) : null}
               </View>
               <Text style={styles.oneClickOptInText}>
-                Recordar para iniciar con un solo clic (solo en este dispositivo)
+                Recordar mi correo en este dispositivo (autocompletado seguro, sin guardar contraseña)
               </Text>
             </Pressable>
 
@@ -342,7 +396,7 @@ export default function LoginScreen({ navigation }) {
             </View>
 
             <Text style={styles.modalDesc}>
-              Si pruebas en un teléfono físico en la misma red Wi-Fi, la IP recomendada es tu PC (192.168.0.109:5000). También puedes operar en modo autónomo local sin servidor activo.
+              En Vercel y navegador web la conexión se detecta automáticamente en el mismo dominio. Usa esta opción solo si necesitas apuntar manualmente a un servidor local o IP Wi-Fi (ej. en teléfono físico).
             </Text>
 
             {serverStatusMsg ? (
@@ -356,23 +410,29 @@ export default function LoginScreen({ navigation }) {
               style={styles.modalInput}
               value={serverUrlInput}
               onChangeText={setServerUrlInput}
-              placeholder="http://192.168.0.109:5000/api"
+              placeholder={getBaseUrl()}
               placeholderTextColor="#94A3B8"
               autoCapitalize="none"
             />
 
-            <View style={styles.quickIpRow}>
+            <View style={[styles.quickIpRow, { flexWrap: 'wrap' }]}>
+              <Pressable
+                style={[styles.quickIpBtn, { backgroundColor: '#EFF6FF', borderColor: '#93C5FD' }]}
+                onPress={() => handleSaveServerUrl(null)}
+              >
+                <Text style={[styles.quickIpText, { color: '#1D4ED8' }]}>Automático (Actual / Vercel)</Text>
+              </Pressable>
+              <Pressable
+                style={styles.quickIpBtn}
+                onPress={() => setServerUrlInput('http://localhost:5000/api')}
+              >
+                <Text style={styles.quickIpText}>Local (localhost)</Text>
+              </Pressable>
               <Pressable
                 style={styles.quickIpBtn}
                 onPress={() => setServerUrlInput(`http://${DEFAULT_HOST_IP}:5000/api`)}
               >
-                <Text style={styles.quickIpText}>Wi-Fi ({DEFAULT_HOST_IP})</Text>
-              </Pressable>
-              <Pressable
-                style={styles.quickIpBtn}
-                onPress={() => setServerUrlInput('http://10.0.2.2:5000/api')}
-              >
-                <Text style={styles.quickIpText}>Emulador (10.0.2.2)</Text>
+                <Text style={styles.quickIpText}>Emulador ({DEFAULT_HOST_IP})</Text>
               </Pressable>
             </View>
 

@@ -1,6 +1,5 @@
 import React, { useState, useContext, useRef } from 'react';
 import {
-  Alert,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -16,7 +15,25 @@ import ScreenHeader from '../components/common/ScreenHeader';
 import ScientificIcon from '../components/common/ScientificIcons';
 import ensayosService from '../services/ensayosService';
 import { scrollToTop } from '../utils/scrollHelper';
-import theme from '../styles/theme';
+
+const SUSTRATOS = [
+  { id: 'vaca', label: 'VACA' },
+  { id: 'chocho', label: 'CHOCHO' },
+  { id: 'coco', label: 'COCO' },
+  { id: 'avena', label: 'AVENA' },
+  { id: 'almendra', label: 'ALMENDRA' },
+  { id: 'soya', label: 'SOYA' },
+  { id: 'otra', label: '+ OTRO' },
+];
+
+const AZUCARES = [
+  { id: 'lactosa', label: 'LACTOSA' },
+  { id: 'sacarosa', label: 'SACAROSA' },
+  { id: 'glucosa', label: 'GLUCOSA' },
+  { id: 'fructosa', label: 'FRUCTOSA' },
+  { id: 'mezcla_sacarosa_glucosa', label: 'MEZCLA DUAL' },
+  { id: 'otro', label: '+ OTRO' },
+];
 
 export default function NuevoEnsayoScreen({ navigation }) {
   const { user } = useContext(AuthContext);
@@ -49,15 +66,16 @@ export default function NuevoEnsayoScreen({ navigation }) {
 
   const aplicarPreset = (masa, temp) => {
     setMasaInoculo(String(masa));
-    setTemperaturaObjetivo(String(temp));
+    setTemperaturaObjetivo(Number(temp).toFixed(1));
     setErrorValidacion(null);
   };
 
   const ajustarMasa = (delta) => {
     const actual = parseDecimalInput(masaInoculo);
     const base = Number.isFinite(actual) ? actual : 18.75;
-    const nuevo = Math.max(0.1, Math.min(100, Math.round((base + delta) * 100) / 100));
+    const nuevo = Math.max(0.25, Math.min(500, Math.round((base + delta) * 100) / 100));
     setMasaInoculo(String(nuevo));
+    setErrorValidacion(null);
   };
 
   const ajustarTemp = (delta) => {
@@ -65,13 +83,15 @@ export default function NuevoEnsayoScreen({ navigation }) {
     const base = Number.isFinite(actual) ? actual : 42.0;
     const nuevo = Math.max(20, Math.min(52, Math.round((base + delta) * 10) / 10));
     setTemperaturaObjetivo(String(nuevo));
+    setErrorValidacion(null);
   };
 
   const ajustarVol = (delta) => {
     const actual = parseDecimalInput(volumenLeche);
     const base = Number.isFinite(actual) ? actual : 250;
-    const nuevo = Math.max(50, Math.min(2000, Math.round((base + delta) * 10) / 10));
+    const nuevo = Math.max(50, Math.min(5000, Math.round((base + delta) * 10) / 10));
     setVolumenLeche(String(nuevo));
+    setErrorValidacion(null);
   };
 
   const ajustarAzucar = (delta) => {
@@ -105,30 +125,33 @@ export default function NuevoEnsayoScreen({ navigation }) {
       setErrorValidacion('Por favor escriba el nombre del azúcar personalizado.');
       return;
     }
-    if (isNaN(masaNum) || masaNum < 0.1 || masaNum > 100) {
-      setErrorValidacion('La masa de inóculo debe estar entre 0.1 g y 100 g.');
+    if (Number.isNaN(masaNum) || masaNum < 0.25 || masaNum > 500) {
+      setErrorValidacion('La masa de inóculo debe estar entre 0.25 g y 500 g.');
       return;
     }
-    if (isNaN(azucarNum) || azucarNum < 0 || azucarNum > 250) {
+    if (Number.isNaN(azucarNum) || azucarNum < 0 || azucarNum > 250) {
       setErrorValidacion('La cantidad de azúcar debe estar entre 0 g y 250 g.');
       return;
     }
-    if (isNaN(tempNum) || tempNum < 20 || tempNum > 52) {
+    if (Number.isNaN(tempNum) || tempNum < 20 || tempNum > 52) {
       setErrorValidacion('La temperatura objetivo debe estar entre 20 °C y 52 °C.');
       return;
     }
-    if (isNaN(volNum) || volNum < 50 || volNum > 2000) {
-      setErrorValidacion('El volumen debe estar entre 50 mL y 2000 mL.');
+    if (Number.isNaN(volNum) || volNum < 50 || volNum > 5000) {
+      setErrorValidacion('El volumen debe estar entre 50 mL y 5000 mL.');
       return;
     }
 
     const pctCalculado = (masaNum / volNum) * 100;
-    if (pctCalculado > 15.0) {
-      setErrorValidacion(`El porcentaje de inóculo resultante (${pctCalculado.toFixed(1)}%) supera el límite biológico del 15%. Reduzca la masa de inóculo o incremente el volumen.`);
+    if (pctCalculado < 0.5 || pctCalculado > 15.0) {
+      setErrorValidacion(
+        `El porcentaje de inóculo resultante (${pctCalculado.toFixed(1)}%) debe estar entre 0.5% y 15.0%. Ajuste la masa de inóculo o el volumen.`
+      );
       return;
     }
 
     setErrorValidacion(null);
+    setCreadoExitoso(null);
 
     try {
       setCargando(true);
@@ -156,6 +179,7 @@ export default function NuevoEnsayoScreen({ navigation }) {
         id: trialId,
         codigo: loteCod,
         loteId: loteCod,
+        lote_id: loteCod,
         usuario_email: user?.email,
         usuarioEmail: user?.email,
         tipoSustrato: sustratoEfectivo,
@@ -167,37 +191,17 @@ export default function NuevoEnsayoScreen({ navigation }) {
         investigador: user?.nombre || 'Investigador ULEAM',
       };
 
-      // Retroalimentación visual directa en la interfaz y desplazamiento automático hacia arriba
       setCreadoExitoso(nuevoLoteObj);
       setErrorValidacion(null);
+      setNombreLote('LOTE-CHV-' + Math.floor(100 + Math.random() * 900));
       scrollToTop(scrollViewRef);
-
-      Alert.alert(
-        '✅ Ensayo Registrado',
-        `Lote "${loteCod}" registrado exitosamente bajo el perfil de ${user?.nombre || 'tu cuenta'}.`,
-        [
-          {
-            text: 'Ir a Ensayos Archivados',
-            onPress: () => navigation.navigate('EnsayosArchivados', { loteCreado: loteCod }),
-            style: 'cancel',
-          },
-          {
-            text: 'Comenzar Monitoreo',
-            onPress: () =>
-              navigation.navigate('Monitoreo', {
-                ensayo: nuevoLoteObj,
-              }),
-          },
-        ]
-      );
     } catch (err) {
       console.error('Error al crear ensayo:', err);
-      const serverMsg = err.response?.data?.message || err.message;
+      const erroresArr = err.response?.data?.errores;
+      const detalle = Array.isArray(erroresArr) && erroresArr.length > 0 ? ` (${erroresArr.join(' · ')})` : '';
+      const serverMsg = (err.response?.data?.message || err.message || 'No fue posible registrar el lote.') + detalle;
       setErrorValidacion(`No fue posible registrar el lote: ${serverMsg}`);
-      Alert.alert(
-        'Error al Registrar Ensayo',
-        `No fue posible registrar el lote: ${serverMsg}`
-      );
+      scrollToTop(scrollViewRef);
     } finally {
       setCargando(false);
     }
@@ -205,7 +209,11 @@ export default function NuevoEnsayoScreen({ navigation }) {
 
   const masaParsed = parseDecimalInput(masaInoculo);
   const volParsed = parseDecimalInput(volumenLeche);
-  const pct = (((Number.isFinite(masaParsed) ? masaParsed : 0) / (Number.isFinite(volParsed) && volParsed > 0 ? volParsed : 250)) * 100).toFixed(2);
+  const pct = (
+    ((Number.isFinite(masaParsed) ? masaParsed : 0) /
+      (Number.isFinite(volParsed) && volParsed > 0 ? volParsed : 250)) *
+    100
+  ).toFixed(2);
 
   return (
     <View style={styles.screen}>
@@ -218,7 +226,6 @@ export default function NuevoEnsayoScreen({ navigation }) {
         showsVerticalScrollIndicator={false}
       >
         <View style={styles.desktopContainer}>
-          {/* Encabezado Institucional con Retorno */}
           <ScreenHeader
             title="Nuevo Ensayo de Fermentación"
             subtitle="Configuración inicial de lote experimental según las normas de la cátedra del Dr. Stalin Santacruz."
@@ -226,289 +233,285 @@ export default function NuevoEnsayoScreen({ navigation }) {
             navigation={navigation}
           />
 
-      {/* Banner de Confirmación In-Page cuando el lote se crea exitosamente */}
-      {creadoExitoso && (
-        <View style={styles.successBanner}>
-          <View style={styles.successHeader}>
-            <View style={styles.successBadge}>
-              <Text style={styles.successBadgeText}>✓ LOTE REGISTRADO</Text>
-            </View>
-            <Text style={styles.successTitle}>¡Lote Registrado Correctamente!</Text>
-            <Text style={styles.successText}>
-              El ensayo <Text style={styles.successBold}>{creadoExitoso.loteId}</Text> ha sido guardado exitosamente bajo el perfil de <Text style={styles.successBold}>{creadoExitoso.investigador}</Text>.
-            </Text>
-          </View>
-          <View style={styles.successActionsRow}>
-            <Pressable
-              style={styles.btnSuccessPrimary}
-              onPress={() => navigation.navigate('Monitoreo', { ensayo: creadoExitoso })}
-            >
-              <ScientificIcon name="pulse" size={14} color="#FFFFFF" style={{ marginRight: 6 }} />
-              <Text style={styles.btnSuccessPrimaryText}>🎯 Ir a Monitoreo en Vivo</Text>
-            </Pressable>
-            <Pressable
-              style={styles.btnSuccessSecondary}
-              onPress={() => navigation.navigate('EnsayosArchivados', { loteCreado: creadoExitoso.loteId })}
-            >
-              <ScientificIcon name="archive" size={14} color="#0369A1" style={{ marginRight: 6 }} />
-              <Text style={styles.btnSuccessSecondaryText}>📁 Ver Ensayos Archivados</Text>
-            </Pressable>
-            <Pressable
-              style={styles.btnSuccessTertiary}
-              onPress={() => {
-                setCreadoExitoso(null);
-                setNombreLote('LOTE-CHV-' + Math.floor(100 + Math.random() * 900));
-              }}
-            >
-              <Text style={styles.btnSuccessTertiaryText}>+ Registrar Otro</Text>
-            </Pressable>
-          </View>
-        </View>
-      )}
-
-      <View style={styles.card}>
-        <Text style={styles.sectionTitle}>1. Identificación del Lote & Perfil</Text>
-        <View style={styles.formGroup}>
-          <Text style={styles.label}>Código / Nombre de Lote</Text>
-          <TextInput
-            style={styles.input}
-            value={nombreLote}
-            onChangeText={setNombreLote}
-            placeholder="Ej: LOTE-CHV-101"
-          />
-          <Text style={styles.hint}>
-            Asignado a: {user?.nombre || 'Investigador'} ({user?.email || 'Inicia sesión para sincronizar en la nube'})
-          </Text>
-        </View>
-
-        <Text style={[styles.sectionTitle, { marginTop: 16 }]}>2. Matriz / Tipo de Leche</Text>
-        <View style={styles.pillsRowWrap}>
-          {['vaca', 'chocho', 'coco', 'avena', 'almendra', 'soya', 'otra'].map((tipo) => (
-            <Pressable
-              key={tipo}
-              style={[styles.pill, sustrato === tipo && styles.pillActive]}
-              onPress={() => {
-                setSustrato(tipo);
-                if (tipo !== 'vaca' && tipoAzucar === 'lactosa') {
-                  setTipoAzucar('sacarosa');
-                }
-              }}
-            >
-              <Text style={[styles.pillText, sustrato === tipo && styles.pillTextActive]}>
-                {tipo === 'otra' ? '+ OTRO' : tipo.toUpperCase()}
-              </Text>
-            </Pressable>
-          ))}
-        </View>
-        {sustrato === 'otra' && (
-          <View style={styles.customFieldBox}>
-            <Text style={styles.customFieldLabel}>Especifique el sustrato o leche personalizada</Text>
-            <TextInput
-              style={styles.input}
-              value={sustratoPersonalizado}
-              onChangeText={setSustratoPersonalizado}
-              placeholder="Ej: Quinua, Lupino, Mezcla Vaca-Avena 50/50..."
-              placeholderTextColor="#94A3B8"
-            />
-          </View>
-        )}
-
-        <Text style={[styles.sectionTitle, { marginTop: 18 }]}>3. Escenarios Preconfigurados</Text>
-        <View style={styles.presetsGrid}>
-          <Pressable
-            style={[styles.presetBtn, masaInoculo === '18.75' && temperaturaObjetivo === '42.0' && styles.presetBtnActive]}
-            onPress={() => aplicarPreset(18.75, 42.0)}
-          >
-            <Text style={styles.presetTitle}>⭐ 42 °C / 7.5% Inóculo</Text>
-            <Text style={styles.presetSub}>Óptimo laboratorio (2639 mPa·s)</Text>
-          </Pressable>
-          <Pressable
-            style={[styles.presetBtn, masaInoculo === '6.25' && temperaturaObjetivo === '42.0' && styles.presetBtnActive]}
-            onPress={() => aplicarPreset(6.25, 42.0)}
-          >
-            <Text style={styles.presetTitle}>🧪 42 °C / 2.5% Inóculo</Text>
-            <Text style={styles.presetSub}>Cinética lenta</Text>
-          </Pressable>
-        </View>
-
-        <Text style={[styles.sectionTitle, { marginTop: 16 }]}>4. Parámetros Fisicoquímicos</Text>
-        <View style={styles.row}>
-          <View style={styles.col}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <Text style={styles.label}>Inóculo Chivería (g)</Text>
-              <Text style={{ fontSize: 11, fontWeight: '700', color: '#0284C7' }}>
-                {pct}%
-              </Text>
-            </View>
-            <View style={styles.stepperBox}>
-              <Pressable style={styles.stepperBtn} onPress={() => ajustarMasa(-0.5)}>
-                <Text style={styles.stepperBtnText}>−</Text>
-              </Pressable>
-              <TextInput
-                style={styles.stepperInput}
-                value={masaInoculo}
-                onChangeText={(txt) => setMasaInoculo(sanitizeDecimalTyping(txt))}
-                keyboardType="decimal-pad"
-                placeholder="18.75"
-              />
-              <Pressable style={styles.stepperBtn} onPress={() => ajustarMasa(0.5)}>
-                <Text style={styles.stepperBtnText}>+</Text>
-              </Pressable>
-            </View>
-            <Text style={styles.hint}>Decimal libre: 0.1g – 100g (±0.5g)</Text>
-          </View>
-
-          <View style={styles.col}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <Text style={styles.label}>Temperatura (°C)</Text>
-              <Text style={{ fontSize: 11, fontWeight: '700', color: '#059669' }}>
-                41-43°C
-              </Text>
-            </View>
-            <View style={styles.stepperBox}>
-              <Pressable style={styles.stepperBtn} onPress={() => ajustarTemp(-0.5)}>
-                <Text style={styles.stepperBtnText}>−</Text>
-              </Pressable>
-              <TextInput
-                style={styles.stepperInput}
-                value={temperaturaObjetivo}
-                onChangeText={(txt) => setTemperaturaObjetivo(sanitizeDecimalTyping(txt))}
-                keyboardType="decimal-pad"
-                placeholder="42.0"
-              />
-              <Pressable style={styles.stepperBtn} onPress={() => ajustarTemp(0.5)}>
-                <Text style={styles.stepperBtnText}>+</Text>
-              </Pressable>
-            </View>
-            <Text style={styles.hint}>Rango: 20°C – 52°C (±0.5°C)</Text>
-          </View>
-        </View>
-
-        <View style={[styles.row, { marginTop: 12 }]}>
-          <View style={styles.col}>
-            <Text style={styles.label}>Volumen Muestra (mL)</Text>
-            <View style={styles.stepperBox}>
-              <Pressable style={styles.stepperBtn} onPress={() => ajustarVol(-10)}>
-                <Text style={styles.stepperBtnText}>−</Text>
-              </Pressable>
-              <TextInput
-                style={styles.stepperInput}
-                value={volumenLeche}
-                onChangeText={(txt) => setVolumenLeche(sanitizeDecimalTyping(txt))}
-                keyboardType="decimal-pad"
-                placeholder="250"
-              />
-              <Pressable style={styles.stepperBtn} onPress={() => ajustarVol(10)}>
-                <Text style={styles.stepperBtnText}>+</Text>
-              </Pressable>
-            </View>
-            <Text style={styles.hint}>Estándar: 250 mL (±10mL)</Text>
-          </View>
-
-          <View style={styles.col}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <Text style={styles.label}>Cantidad de Azúcar (g)</Text>
-              <Text style={{ fontSize: 10.5, fontWeight: '700', color: '#0369A1' }}>
-                Manual
-              </Text>
-            </View>
-            <View style={styles.stepperBox}>
-              <Pressable style={styles.stepperBtn} onPress={() => ajustarAzucar(-0.5)}>
-                <Text style={styles.stepperBtnText}>−</Text>
-              </Pressable>
-              <TextInput
-                style={styles.stepperInput}
-                value={cantidadAzucarG}
-                onChangeText={(txt) => setCantidadAzucarG(sanitizeDecimalTyping(txt))}
-                keyboardType="decimal-pad"
-                placeholder="2.1"
-              />
-              <Pressable style={styles.stepperBtn} onPress={() => ajustarAzucar(0.5)}>
-                <Text style={styles.stepperBtnText}>+</Text>
-              </Pressable>
-            </View>
-            <Text style={styles.hint}>Ej: 2.1 g, 15.0 g o 0 g (sin adición)</Text>
-          </View>
-        </View>
-
-        <View style={{ marginTop: 14 }}>
-          <Text style={styles.label}>Tipo / Fuente de Azúcar</Text>
-          <View style={styles.pillsRowWrap}>
-            {[
-              { id: 'lactosa', label: 'LACTOSA' },
-              { id: 'sacarosa', label: 'SACAROSA' },
-              { id: 'glucosa', label: 'GLUCOSA' },
-              { id: 'fructosa', label: 'FRUCTOSA' },
-              { id: 'mezcla_sacarosa_glucosa', label: 'MEZCLA DUAL' },
-              { id: 'otro', label: '+ OTRO' },
-            ].map((az) => {
-              const deshabilitado = sustrato !== 'vaca' && az.id === 'lactosa';
-              const activo = tipoAzucar === az.id;
-              return (
+          {/* Banner de Confirmación In-Page cuando el lote se crea exitosamente */}
+          {creadoExitoso && (
+            <View style={styles.successBanner}>
+              <View style={styles.successHeader}>
+                <View style={styles.successBadge}>
+                  <Text style={styles.successBadgeText}>✓ LOTE REGISTRADO</Text>
+                </View>
+                <Text style={styles.successTitle}>¡Lote Registrado Correctamente!</Text>
+                <Text style={styles.successText}>
+                  El ensayo <Text style={styles.successBold}>{creadoExitoso.loteId}</Text> ha sido guardado exitosamente bajo el perfil de{' '}
+                  <Text style={styles.successBold}>{creadoExitoso.investigador}</Text>.
+                </Text>
+              </View>
+              <View style={styles.successActionsRow}>
                 <Pressable
-                  key={az.id}
-                  disabled={deshabilitado}
-                  style={[
-                    styles.pill,
-                    { minWidth: '30%', paddingVertical: 8, paddingHorizontal: 8 },
-                    activo && styles.pillActive,
-                    deshabilitado && { opacity: 0.35, backgroundColor: '#E2E8F0' },
-                  ]}
-                  onPress={() => setTipoAzucar(az.id)}
+                  style={styles.btnSuccessPrimary}
+                  onPress={() => navigation.navigate('Monitoreo', { ensayo: creadoExitoso, recienCreado: true })}
                 >
-                  <Text style={[styles.pillText, { fontSize: 10.5 }, activo && styles.pillTextActive]}>
-                    {az.label}
-                  </Text>
+                  <ScientificIcon name="pulse" size={14} color="#FFFFFF" style={{ marginRight: 6 }} />
+                  <Text style={styles.btnSuccessPrimaryText}>🎯 Ir a Monitoreo en Vivo</Text>
                 </Pressable>
-              );
-            })}
-          </View>
-          {tipoAzucar === 'otro' && (
-            <View style={styles.customFieldBox}>
-              <Text style={styles.customFieldLabel}>Especifique el tipo de azúcar o endulzante</Text>
+                <Pressable
+                  style={styles.btnSuccessSecondary}
+                  onPress={() => navigation.navigate('EnsayosArchivados', { loteCreado: creadoExitoso.loteId })}
+                >
+                  <ScientificIcon name="archive" size={14} color="#0369A1" style={{ marginRight: 6 }} />
+                  <Text style={styles.btnSuccessSecondaryText}>📁 Ver Ensayos Archivados</Text>
+                </Pressable>
+                <Pressable
+                  style={styles.btnSuccessTertiary}
+                  onPress={() => {
+                    setCreadoExitoso(null);
+                    setNombreLote('LOTE-CHV-' + Math.floor(100 + Math.random() * 900));
+                  }}
+                >
+                  <Text style={styles.btnSuccessTertiaryText}>+ Registrar Otro</Text>
+                </Pressable>
+              </View>
+            </View>
+          )}
+
+          <View style={styles.card}>
+            <Text style={styles.sectionTitle}>1. Identificación del Lote & Perfil</Text>
+            <View style={styles.formGroup}>
+              <Text style={styles.label}>Código / Nombre de Lote</Text>
               <TextInput
                 style={styles.input}
-                value={azucarPersonalizado}
-                onChangeText={setAzucarPersonalizado}
-                placeholder="Ej: Miel de abeja, Panela orgánica, Maltosa..."
-                placeholderTextColor="#94A3B8"
+                value={nombreLote}
+                onChangeText={(t) => {
+                  setNombreLote(t);
+                  setErrorValidacion(null);
+                }}
+                placeholder="Ej: LOTE-CHV-101"
               />
+              <Text style={styles.hint}>
+                Asignado a: {user?.nombre || 'Investigador ULEAM'} ({user?.email || 'Inicia sesión para sincronizar en la nube'})
+              </Text>
             </View>
-          )}
-          <Text style={styles.hint}>
-            {sustrato === 'vaca'
-              ? 'Lactosa nativa o adición manual (sacarosa, glucosa, fructosa u otro).'
-              : 'Para matriz vegetal: elija sacarosa, glucosa, fructosa, mezcla dual u otro.'}
-          </Text>
+
+            <Text style={[styles.sectionTitle, { marginTop: 16 }]}>2. Matriz / Tipo de Leche</Text>
+            <View style={styles.pillsRowWrap}>
+              {SUSTRATOS.map((item) => (
+                <Pressable
+                  key={item.id}
+                  style={[styles.pill, sustrato === item.id && styles.pillActive]}
+                  onPress={() => {
+                    setSustrato(item.id);
+                    if (item.id !== 'vaca' && tipoAzucar === 'lactosa') {
+                      setTipoAzucar('sacarosa');
+                    }
+                  }}
+                >
+                  <Text style={[styles.pillText, sustrato === item.id && styles.pillTextActive]}>
+                    {item.label}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+            {sustrato === 'otra' && (
+              <View style={styles.customFieldBox}>
+                <Text style={styles.customFieldLabel}>Especifique el sustrato o leche personalizada</Text>
+                <TextInput
+                  style={styles.input}
+                  value={sustratoPersonalizado}
+                  onChangeText={setSustratoPersonalizado}
+                  placeholder="Ej: Quinua, Lupino, Mezcla Vaca-Avena 50/50..."
+                  placeholderTextColor="#94A3B8"
+                />
+              </View>
+            )}
+
+            <Text style={[styles.sectionTitle, { marginTop: 18 }]}>3. Escenarios Preconfigurados</Text>
+            <View style={styles.presetsGrid}>
+              <Pressable
+                style={[styles.presetBtn, masaInoculo === '18.75' && temperaturaObjetivo === '42.0' && styles.presetBtnActive]}
+                onPress={() => aplicarPreset(18.75, 42.0)}
+              >
+                <Text style={styles.presetTitle}>⭐ 42 °C / 7.5% Inóculo</Text>
+                <Text style={styles.presetSub}>Óptimo laboratorio (2639 mPa·s)</Text>
+              </Pressable>
+              <Pressable
+                style={[styles.presetBtn, masaInoculo === '6.25' && temperaturaObjetivo === '42.0' && styles.presetBtnActive]}
+                onPress={() => aplicarPreset(6.25, 42.0)}
+              >
+                <Text style={styles.presetTitle}>🧪 42 °C / 2.5% Inóculo</Text>
+                <Text style={styles.presetSub}>Cinética lenta</Text>
+              </Pressable>
+            </View>
+
+            <Text style={[styles.sectionTitle, { marginTop: 16 }]}>4. Parámetros Fisicoquímicos</Text>
+            <View style={styles.row}>
+              <View style={styles.col}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <Text style={styles.label}>Inóculo Chivería (g)</Text>
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: '#0284C7' }}>
+                    {pct}%
+                  </Text>
+                </View>
+                <View style={styles.stepperBox}>
+                  <Pressable style={styles.stepperBtn} onPress={() => ajustarMasa(-0.5)}>
+                    <Text style={styles.stepperBtnText}>−</Text>
+                  </Pressable>
+                  <TextInput
+                    style={styles.stepperInput}
+                    value={masaInoculo}
+                    onChangeText={(txt) => setMasaInoculo(sanitizeDecimalTyping(txt))}
+                    keyboardType="decimal-pad"
+                    placeholder="18.75"
+                  />
+                  <Pressable style={styles.stepperBtn} onPress={() => ajustarMasa(0.5)}>
+                    <Text style={styles.stepperBtnText}>+</Text>
+                  </Pressable>
+                </View>
+                <Text style={styles.hint}>Decimal libre: 0.1g – 500g (0.5% – 15%)</Text>
+              </View>
+
+              <View style={styles.col}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <Text style={styles.label}>Temperatura (°C)</Text>
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: '#059669' }}>
+                    41-43°C
+                  </Text>
+                </View>
+                <View style={styles.stepperBox}>
+                  <Pressable style={styles.stepperBtn} onPress={() => ajustarTemp(-0.5)}>
+                    <Text style={styles.stepperBtnText}>−</Text>
+                  </Pressable>
+                  <TextInput
+                    style={styles.stepperInput}
+                    value={temperaturaObjetivo}
+                    onChangeText={(txt) => setTemperaturaObjetivo(sanitizeDecimalTyping(txt))}
+                    keyboardType="decimal-pad"
+                    placeholder="42.0"
+                  />
+                  <Pressable style={styles.stepperBtn} onPress={() => ajustarTemp(0.5)}>
+                    <Text style={styles.stepperBtnText}>+</Text>
+                  </Pressable>
+                </View>
+                <Text style={styles.hint}>Rango: 20°C – 52°C (±0.5°C)</Text>
+              </View>
+            </View>
+
+            <View style={[styles.row, { marginTop: 12 }]}>
+              <View style={styles.col}>
+                <Text style={styles.label}>Volumen Muestra (mL)</Text>
+                <View style={styles.stepperBox}>
+                  <Pressable style={styles.stepperBtn} onPress={() => ajustarVol(-10)}>
+                    <Text style={styles.stepperBtnText}>−</Text>
+                  </Pressable>
+                  <TextInput
+                    style={styles.stepperInput}
+                    value={volumenLeche}
+                    onChangeText={(txt) => setVolumenLeche(sanitizeDecimalTyping(txt))}
+                    keyboardType="decimal-pad"
+                    placeholder="250"
+                  />
+                  <Pressable style={styles.stepperBtn} onPress={() => ajustarVol(10)}>
+                    <Text style={styles.stepperBtnText}>+</Text>
+                  </Pressable>
+                </View>
+                <Text style={styles.hint}>Rango: 50 – 5000 mL (Estándar: 250 mL)</Text>
+              </View>
+
+              <View style={styles.col}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <Text style={styles.label}>Cantidad de Azúcar (g)</Text>
+                  <Text style={{ fontSize: 10.5, fontWeight: '700', color: '#0369A1' }}>
+                    Manual
+                  </Text>
+                </View>
+                <View style={styles.stepperBox}>
+                  <Pressable style={styles.stepperBtn} onPress={() => ajustarAzucar(-0.5)}>
+                    <Text style={styles.stepperBtnText}>−</Text>
+                  </Pressable>
+                  <TextInput
+                    style={styles.stepperInput}
+                    value={cantidadAzucarG}
+                    onChangeText={(txt) => setCantidadAzucarG(sanitizeDecimalTyping(txt))}
+                    keyboardType="decimal-pad"
+                    placeholder="2.1"
+                  />
+                  <Pressable style={styles.stepperBtn} onPress={() => ajustarAzucar(0.5)}>
+                    <Text style={styles.stepperBtnText}>+</Text>
+                  </Pressable>
+                </View>
+                <Text style={styles.hint}>Ej: 2.1 g, 15.0 g o 0 g (sin adición)</Text>
+              </View>
+            </View>
+
+            <View style={{ marginTop: 14 }}>
+              <Text style={styles.label}>Tipo / Fuente de Azúcar</Text>
+              <View style={styles.pillsRowWrap}>
+                {AZUCARES.map((az) => {
+                  const deshabilitado = sustrato !== 'vaca' && az.id === 'lactosa';
+                  const activo = tipoAzucar === az.id;
+                  return (
+                    <Pressable
+                      key={az.id}
+                      disabled={deshabilitado}
+                      style={[
+                        styles.pill,
+                        { minWidth: '30%', paddingVertical: 8, paddingHorizontal: 8 },
+                        activo && styles.pillActive,
+                        deshabilitado && { opacity: 0.35, backgroundColor: '#E2E8F0' },
+                      ]}
+                      onPress={() => setTipoAzucar(az.id)}
+                    >
+                      <Text style={[styles.pillText, { fontSize: 10.5 }, activo && styles.pillTextActive]}>
+                        {az.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+              {tipoAzucar === 'otro' && (
+                <View style={styles.customFieldBox}>
+                  <Text style={styles.customFieldLabel}>Especifique el tipo de azúcar o endulzante</Text>
+                  <TextInput
+                    style={styles.input}
+                    value={azucarPersonalizado}
+                    onChangeText={setAzucarPersonalizado}
+                    placeholder="Ej: Miel de abeja, Panela orgánica, Maltosa..."
+                    placeholderTextColor="#94A3B8"
+                  />
+                </View>
+              )}
+              <Text style={styles.hint}>
+                {sustrato === 'vaca'
+                  ? 'Lactosa nativa o adición manual (sacarosa, glucosa, fructosa u otro).'
+                  : 'Para matriz vegetal: elija sacarosa, glucosa, fructosa, mezcla dual u otro.'}
+              </Text>
+            </View>
+
+            {errorValidacion ? (
+              <View style={styles.errorBox}>
+                <Text style={styles.errorText}>⚠️ {errorValidacion}</Text>
+              </View>
+            ) : null}
+
+            <Pressable
+              style={[styles.btnCrear, cargando && styles.btnDisabled]}
+              onPress={handleCrearEnsayo}
+              disabled={cargando}
+            >
+              {cargando ? (
+                <ActivityIndicator color="#FFFFFF" size="small" />
+              ) : (
+                <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                  <ScientificIcon name="flask" size={16} color="#FFFFFF" style={{ marginRight: 8 }} />
+                  <Text style={styles.btnCrearText}>Iniciar Ensayo y Registrar Lote</Text>
+                </View>
+              )}
+            </Pressable>
+          </View>
         </View>
 
-        {errorValidacion && (
-          <View style={styles.errorBox}>
-            <Text style={styles.errorText}>⚠️ {errorValidacion}</Text>
-          </View>
-        )}
-
-        <Pressable
-          style={[styles.btnCrear, cargando && styles.btnDisabled]}
-          onPress={handleCrearEnsayo}
-          disabled={cargando}
-        >
-          {cargando ? (
-            <ActivityIndicator color="#FFFFFF" size="small" />
-          ) : (
-            <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-              <ScientificIcon name="flask" size={16} color="#FFFFFF" style={{ marginRight: 8 }} />
-              <Text style={styles.btnCrearText}>Iniciar Ensayo y Registrar Lote</Text>
-            </View>
-          )}
-        </Pressable>
-      </View>
+        <FooterBar />
+      </ScrollView>
     </View>
-
-    {/* Footer a ancho completo de izquierda a derecha */}
-    <FooterBar />
-  </ScrollView>
-</View>
   );
 }
 
@@ -522,10 +525,6 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   desktopContainer: { padding: 18, paddingBottom: 24, maxWidth: 960, width: '100%', alignSelf: 'center' },
-  header: { marginBottom: 16 },
-  eyebrow: { fontSize: 12, fontWeight: '700', color: '#0284c7', textTransform: 'uppercase', marginBottom: 4 },
-  title: { fontSize: 24, fontWeight: '800', color: '#0f172a' },
-  subtitle: { fontSize: 13, color: '#64748b', marginTop: 4, lineHeight: 18 },
   card: { backgroundColor: '#ffffff', borderRadius: 14, padding: 20, borderWidth: 1, borderColor: '#e2e8f0', elevation: 2 },
   sectionTitle: { fontSize: 14, fontWeight: '700', color: '#1e293b', marginBottom: 10, textTransform: 'uppercase', letterSpacing: 0.5 },
   formGroup: { marginBottom: 8 },
@@ -634,15 +633,15 @@ const styles = StyleSheet.create({
   },
   pill: { minWidth: '30%', flex: 1, paddingVertical: 10, borderRadius: 8, borderWidth: 1.5, borderColor: '#cbd5e1', alignItems: 'center', backgroundColor: '#f8fafc' },
   pillActive: { borderColor: '#0284c7', backgroundColor: '#e0f2fe' },
-  pillText: { fontSize: 12, fontWeight: '700', color: '#64748b' },
+  pillText: { fontSize: 11.5, fontWeight: '700', color: '#64748b' },
   pillTextActive: { color: '#0369a1' },
-  presetsGrid: { flexDirection: 'row', gap: 10, marginBottom: 12 },
-  presetBtn: { flex: 1, padding: 10, borderRadius: 8, borderWidth: 1.5, borderColor: '#e2e8f0', backgroundColor: '#f8fafc' },
+  presetsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 12 },
+  presetBtn: { flex: 1, minWidth: 220, padding: 10, borderRadius: 8, borderWidth: 1.5, borderColor: '#e2e8f0', backgroundColor: '#f8fafc' },
   presetBtnActive: { borderColor: '#0284c7', backgroundColor: '#e0f2fe' },
   presetTitle: { fontSize: 13, fontWeight: '700', color: '#0f172a' },
   presetSub: { fontSize: 11, color: '#64748b', marginTop: 2 },
-  row: { flexDirection: 'row', gap: 12 },
-  col: { flex: 1 },
+  row: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
+  col: { flex: 1, minWidth: 240 },
   errorBox: { backgroundColor: '#fee2e2', borderWidth: 1, borderColor: '#ef4444', borderRadius: 8, padding: 10, marginTop: 14 },
   errorText: { color: '#991b1b', fontSize: 12, fontWeight: '600' },
   btnCrear: { backgroundColor: '#0284c7', borderRadius: 10, paddingVertical: 14, alignItems: 'center', marginTop: 20 },

@@ -29,14 +29,19 @@ export default function MetricasModeloScreen({ navigation }) {
     try {
       setCargando(true);
       const res = await ensayosService.getMetricasModelo();
-      if (res && res.r2 !== undefined) {
-        setMetricas({
-          r2: Number(res.r2 || 0.9774),
-          rmse: Number(res.rmse || 0.0961),
-          mae: Number(res.mae || 0.0773),
-          totalMuestras: res.total_muestras || res.totalMuestras || 37,
-          totalLotes: res.total_lotes || res.totalLotes || 6,
-        });
+      if (res) {
+        const mv = res.metricasValidacion || res;
+        const di = res.datasetInfo || res;
+        const r2Val = mv.rCuadrado ?? mv.r2;
+        if (r2Val !== undefined) {
+          setMetricas({
+            r2: Number(r2Val) || 0.9774,
+            rmse: Number(mv.rmse ?? 0.0961),
+            mae: Number(mv.mae ?? 0.0773),
+            totalMuestras: Number(di.totalMuestras ?? di.total_muestras ?? 37),
+            totalLotes: Number(di.totalLotesExperimentales ?? di.totalLotes ?? di.total_lotes ?? 6),
+          });
+        }
       }
     } catch (err) {
       console.warn('[MetricasModelo] Usando métricas calibradas por defecto:', err.message);
@@ -50,14 +55,14 @@ export default function MetricasModeloScreen({ navigation }) {
   }, []);
 
   const matrizLotes = [
-    { id: 'E1', temp: 40, inocPct: 2.5, inocG: 6.25, corteH: 5.83, visc: 2579, brix: 5.9, desc: 'Lenta a baja T' },
-    { id: 'E2', temp: 40, inocPct: 7.5, inocG: 18.75, corteH: 5.50, visc: 786.6, brix: 5.5, desc: 'Red débil' },
-    { id: 'E3', temp: 42, inocPct: 2.5, inocG: 6.25, corteH: 6.75, visc: 1454, brix: 5.1, desc: 'Nominal baja dosis' },
-    { id: 'E4', temp: 42, inocPct: 7.5, inocG: 18.75, corteH: 4.25, visc: 2639, brix: 5.7, desc: '⭐ ÓPTIMO LABORATORIO', optimo: true },
-    { id: 'E5', temp: 44, inocPct: 2.5, inocG: 6.25, corteH: 6.50, visc: 1185, brix: 6.1, desc: 'Estrés térmico' },
-    { id: 'E6', temp: 44, inocPct: 7.5, inocG: 18.75, corteH: 6.50, visc: 796.5, brix: 7.4, desc: 'Desnaturalización' },
-    { id: 'A1', temp: 42, inocPct: 7.5, inocG: 18.75, corteH: 5.10, visc: 1180, brix: 6.4, desc: 'Avena: prueba vegetal' },
-    { id: 'M1', temp: 42, inocPct: 7.5, inocG: 18.75, corteH: 6.20, visc: 980, brix: 5.8, desc: 'Almendra Nature\'s Heart: efecto buffer' },
+    { id: 'E1', temp: 40, inocPct: 2.5, inocG: 6.25, corteLabel: '5.83 h', visc: 2579, brix: 5.9, desc: 'Lenta a baja T' },
+    { id: 'E2', temp: 40, inocPct: 7.5, inocG: 18.75, corteLabel: '5.50 h', visc: 786.6, brix: 5.5, desc: 'Red débil' },
+    { id: 'E3', temp: 42, inocPct: 2.5, inocG: 6.25, corteLabel: '6.75 h', visc: 1454, brix: 5.1, desc: 'Nominal baja dosis' },
+    { id: 'E4', temp: 42, inocPct: 7.5, inocG: 18.75, corteLabel: '4.25 h', visc: 2639, brix: 5.7, desc: '⭐ ÓPTIMO LABORATORIO', optimo: true },
+    { id: 'E5', temp: 44, inocPct: 2.5, inocG: 6.25, corteLabel: '6.50 h', visc: 1185, brix: 6.1, desc: 'Estrés térmico' },
+    { id: 'E6', temp: 44, inocPct: 7.5, inocG: 18.75, corteLabel: '6.50 h', visc: 796.5, brix: 7.4, desc: 'Desnaturalización' },
+    { id: 'A1', temp: 42, inocPct: 7.5, inocG: 18.75, corteLabel: '5.10 h', visc: 225, brix: 5.4, desc: 'Avena: gel débil (180–225 mPa·s)' },
+    { id: 'M1', temp: 42, inocPct: 7.5, inocG: 18.75, corteLabel: 'Meseta 5.0–5.3', visc: 115, brix: 4.6, desc: "Almendra Nature's Heart: efecto buffer (sin corte 4.50)" },
   ];
 
   return (
@@ -111,7 +116,11 @@ export default function MetricasModeloScreen({ navigation }) {
             <ScientificIcon name="microscope" size={18} color="#0284C7" style={{ marginRight: 6 }} />
             <Text style={styles.cardTitle}>Ficha Técnica de la Calibración Científica</Text>
           </View>
-          <Pressable style={styles.refreshBtn} onPress={cargarMetricas}>
+          <Pressable
+            style={[styles.refreshBtn, cargando && { opacity: 0.6 }]}
+            onPress={cargarMetricas}
+            disabled={cargando}
+          >
             <ScientificIcon name="spark" size={13} color="#0284C7" style={{ marginRight: 4 }} />
             <Text style={styles.refreshBtnText}>{cargando ? 'Cargando...' : 'Actualizar'}</Text>
           </Pressable>
@@ -148,25 +157,25 @@ export default function MetricasModeloScreen({ navigation }) {
         </View>
       </View>
 
-      {/* Gráfico Cinético de Validación R² = 0.9774 */}
+      {/* Gráfico Cinético de Validación (Lote Óptimo E4: 42°C / 7.5%) */}
       <KineticCurveChart
-        titulo="Cinética de Validación Biofísica (Hill R² = 0.9774)"
-        subtitulo="Ajuste no lineal frente a puntos experimentales de laboratorio (RMSE = 0.0961, MAE = 0.0773)"
+        titulo={`Cinética de Validación Biofísica (Hill R² = ${metricas.r2.toFixed(4)})`}
+        subtitulo={`Ajuste no lineal frente a lecturas reales de E4 LOTE-CHV-42-7.5 (RMSE = ${metricas.rmse.toFixed(4)}, MAE = ${metricas.mae.toFixed(4)})`}
         tiempoCorteMinutos={255}
         puntos={[
-          { minutos: 0, ph: 6.68 },
-          { minutos: 60, ph: 6.22 },
-          { minutos: 120, ph: 5.48 },
-          { minutos: 180, ph: 4.88 },
-          { minutos: 240, ph: 4.54 },
+          { minutos: 0, ph: 6.20 },
+          { minutos: 60, ph: 5.98 },
+          { minutos: 135, ph: 5.34 },
+          { minutos: 195, ph: 4.86 },
+          { minutos: 240, ph: 4.58 },
           { minutos: 255, ph: 4.50 },
         ]}
         lecturasReales={[
-          { minutos: 0, ph: 6.68 },
-          { minutos: 60, ph: 6.20 },
-          { minutos: 120, ph: 5.45 },
-          { minutos: 180, ph: 4.85 },
-          { minutos: 255, ph: 4.50 },
+          { minutos: 0, ph: 6.20 },
+          { minutos: 60, ph: 6.00 },
+          { minutos: 135, ph: 5.30 },
+          { minutos: 195, ph: 4.90 },
+          { minutos: 255, ph: 4.60 },
         ]}
       />
 
@@ -181,7 +190,7 @@ export default function MetricasModeloScreen({ navigation }) {
           <Text style={[styles.th, { flex: 0.6 }]}>Lote</Text>
           <Text style={styles.th}>Temp</Text>
           <Text style={styles.th}>Inóculo</Text>
-          <Text style={styles.th}>Corte (h)</Text>
+          <Text style={styles.th}>Corte</Text>
           <Text style={styles.th}>Viscosidad</Text>
           <Text style={styles.th}>°Brix</Text>
         </View>
@@ -197,7 +206,7 @@ export default function MetricasModeloScreen({ navigation }) {
             <Text style={[styles.td, { flex: 0.6, fontWeight: '800' }]}>{item.id}</Text>
             <Text style={styles.td}>{item.temp} °C</Text>
             <Text style={styles.td}>{item.inocG} g ({item.inocPct}%)</Text>
-            <Text style={[styles.td, { fontWeight: '700', color: '#0284C7' }]}>{item.corteH} h</Text>
+            <Text style={[styles.td, { fontWeight: '700', color: '#0284C7' }]}>{item.corteLabel}</Text>
             <Text
               style={[
                 styles.td,
@@ -210,6 +219,10 @@ export default function MetricasModeloScreen({ navigation }) {
             <Text style={styles.td}>{item.brix}°Bx</Text>
           </View>
         ))}
+
+        <Text style={{ fontSize: 10.5, color: '#64748B', marginTop: 10, lineHeight: 15, fontStyle: 'italic' }}>
+          Nota bioestadística: R², RMSE y MAE corresponden al ajuste en muestra (in-sample) del modelo sigmoidal de Hill sobre los {metricas.totalMuestras} puntos experimentales activos ({metricas.totalLotes} lotes). Las bebidas vegetales (A1 avena, M1 almendra) presentan viscosidades significativamente menores (50–300 mPa·s) por ausencia de micelas de caseína.
+        </Text>
         </View>
       </View>
       <FooterBar />
@@ -310,6 +323,12 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     marginBottom: 8,
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  headerTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
   },
   cardTitle: {
     fontSize: 14,
@@ -322,6 +341,8 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   refreshBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
     backgroundColor: '#F1F5F9',
     paddingHorizontal: 8,
     paddingVertical: 4,

@@ -155,10 +155,10 @@ export default function BioquimicaScreen({ navigation }) {
             </Text>
             <View style={styles.codeBlock}>
               <Text style={styles.codeText}>🐄 Leche de Vaca: Lactosa ➔ Glucosa + Galactosa</Text>
-              <Text style={styles.codeText}>🌱 Leche Vegetal (Chocho/Coco): Sacarosa ➔ Glucosa + Fructosa</Text>
+              <Text style={styles.codeText}>🌱 Bebidas Vegetales (Avena / Almendra / Chocho / Coco): Sacarosa ➔ Glucosa + Fructosa</Text>
             </View>
             <Text style={styles.etapaNota}>
-              💡 Audio 2 Dr. Santacruz: Si se formula con Glucosa directa en leche vegetal, se omite el paso enzimático previo, acelerando la cinética un ~5%.
+              💡 Nota Bioquímica (Dr. Santacruz): Si se formula con Glucosa directa en bebida vegetal, se omite el paso enzimático previo de invertasa, acelerando la cinética un ~5%.
             </Text>
           </View>
 
@@ -176,7 +176,7 @@ export default function BioquimicaScreen({ navigation }) {
               </Text>
             </View>
             <Text style={styles.etapaNota}>
-              La liberación continua de protones [H⁺] disminuye gradualmente el pH de 6.60 hacia el corte.
+              La liberación continua de protones [H⁺] disminuye gradualmente el pH inicial de la leche (6.25 – 6.60) hacia el corte en 4.50.
             </Text>
           </View>
 
