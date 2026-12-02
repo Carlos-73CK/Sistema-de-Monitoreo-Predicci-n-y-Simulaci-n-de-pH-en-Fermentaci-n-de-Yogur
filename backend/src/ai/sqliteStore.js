@@ -36,8 +36,15 @@ try {
   }
 }
 
-const sqliteFilePath = path.join(dataDir, 'prediyogur_local.sqlite');
+const sqliteFilePath = process.env.SQLITE_DB_PATH || path.join(dataDir, 'prediyogur_local.sqlite');
 const db = new DatabaseSync(sqliteFilePath);
+
+// Optimizar concurrencia y durabilidad de SQLite (solo en modo archivo)
+if (sqliteFilePath !== ':memory:') {
+  try {
+    db.exec(`PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;`);
+  } catch (_) {}
+}
 
 // Inicializar tablas locales en SQLite
 db.exec(`
@@ -50,8 +57,8 @@ db.exec(`
     masa_inoculo_g REAL NOT NULL,
     volumen_ml REAL NOT NULL,
     porcentaje_inoculo REAL NOT NULL,
-    tiempo_corte_horas REAL NOT NULL,
-    tiempo_corte_minutos INTEGER NOT NULL,
+    tiempo_corte_horas REAL,
+    tiempo_corte_minutos INTEGER,
     viscosidad_predicha_mpas REAL NOT NULL,
     calidad_gel TEXT,
     diagnostico TEXT,
@@ -83,10 +90,10 @@ db.exec(`
     masa_inoculo_g REAL NOT NULL,
     volumen_ml REAL NOT NULL,
     porcentaje_inoculo REAL NOT NULL,
-    tiempo_corte_inicial_horas REAL NOT NULL,
-    tiempo_corte_inicial_minutos INTEGER NOT NULL,
-    tiempo_corte_estimado_horas REAL NOT NULL,
-    tiempo_corte_estimado_minutos INTEGER NOT NULL,
+    tiempo_corte_inicial_horas REAL,
+    tiempo_corte_inicial_minutos INTEGER,
+    tiempo_corte_estimado_horas REAL,
+    tiempo_corte_estimado_minutos INTEGER,
     diferencia_minutos INTEGER DEFAULT 0,
     estado TEXT DEFAULT 'EN_CURSO',
     lecturas_json TEXT NOT NULL DEFAULT '[]',
@@ -94,8 +101,10 @@ db.exec(`
     creado_en TEXT NOT NULL,
     actualizado_en TEXT NOT NULL,
     usuario_id INTEGER DEFAULT 1,
-    usuario_email TEXT DEFAULT 'carlos.delgado@uleam.edu.ec'
+    usuario_email TEXT DEFAULT 'carlos.delgado@uleam.edu.ec',
+    cantidad_azucar_g REAL DEFAULT NULL
   );
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_feedback_lote_min ON dataset_feedback (lote_id, tiempo_minutos);
 `);
 
 // Tabla de usuarios locales para autenticación y asignación de muestras
@@ -125,11 +134,13 @@ try { db.exec(`ALTER TABLE usuarios ADD COLUMN bloqueado_hasta TEXT DEFAULT NULL
 try { db.exec(`ALTER TABLE usuarios ADD COLUMN reset_token TEXT DEFAULT NULL`); } catch (e) {}
 try { db.exec(`ALTER TABLE usuarios ADD COLUMN reset_token_expira TEXT DEFAULT NULL`); } catch (e) {}
 try { db.exec(`ALTER TABLE usuarios ADD COLUMN activo INTEGER DEFAULT 1`); } catch (e) {}
+try { db.exec(`ALTER TABLE usuarios ADD COLUMN ultimo_acceso TEXT DEFAULT NULL`); } catch (e) {}
 
-// Sembrar usuarios predeterminados si la tabla está vacía
+// Sembrar usuarios predeterminados SOLO fuera de producción (o con SEED_DEMO_USERS=true explícito)
 try {
+  const permitirSeedDemo = process.env.NODE_ENV !== 'production' || process.env.SEED_DEMO_USERS === 'true';
   const countUsers = db.prepare(`SELECT COUNT(*) as total FROM usuarios`).get();
-  if (!countUsers || countUsers.total === 0) {
+  if (permitirSeedDemo && (!countUsers || countUsers.total === 0)) {
     const saltRounds = 10;
     const insertUser = db.prepare(`
       INSERT INTO usuarios (nombre, apellidos, username, correo, contrasena, rol, creado_en)
@@ -170,6 +181,9 @@ try {
 } catch (e) {}
 try {
   db.exec(`ALTER TABLE ensayos_laboratorio ADD COLUMN brix_final REAL DEFAULT NULL`);
+} catch (e) {}
+try {
+  db.exec(`ALTER TABLE ensayos_laboratorio ADD COLUMN cantidad_azucar_g REAL DEFAULT NULL`);
 } catch (e) {}
 
 // Tablas de auditoría de operaciones y trazabilidad de sincronización híbrida SQLite <-> Neon
@@ -284,57 +298,8 @@ try {
   db.exec(`ALTER TABLE predicciones_historial ADD COLUMN investigador TEXT DEFAULT 'Lab. ULEAM'`);
 } catch (e) {}
 
-// Migración de predicciones existentes hacia ensayos_laboratorio para no perder historial
-try {
-  const existentes = db.prepare(`SELECT * FROM predicciones_historial ORDER BY id ASC`).all();
-  const checkStmt = db.prepare(`SELECT id FROM ensayos_laboratorio WHERE lote_id = ?`);
-  const insertEnsayo = db.prepare(`
-    INSERT INTO ensayos_laboratorio (
-      lote_id, investigador, tipo_sustrato, tipo_azucar, temperatura_c, masa_inoculo_g, volumen_ml,
-      porcentaje_inoculo, tiempo_corte_inicial_horas, tiempo_corte_inicial_minutos,
-      tiempo_corte_estimado_horas, tiempo_corte_estimado_minutos, diferencia_minutos,
-      estado, lecturas_json, diagnostico, creado_en, actualizado_en
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-
-  for (const row of existentes) {
-    if (!row.lote_id || row.lote_id === 'LOTE-DEFAULT') continue;
-    const exists = checkStmt.get(row.lote_id);
-    if (!exists) {
-      const lecturasIniciales = [
-        {
-          tiempo_minutos: 0,
-          ph: 6.50,
-          temperatura: row.temperatura_c || 42.0,
-          indice_refraccion: null,
-          registrado_en: row.creado_en
-        }
-      ];
-      insertEnsayo.run(
-        row.lote_id,
-        row.investigador || 'Lab. Química de Alimentos — ULEAM',
-        row.tipo_sustrato || 'vaca',
-        'sacarosa',
-        row.temperatura_c || 42.0,
-        row.masa_inoculo_g || 18.75,
-        row.volumen_ml || 250,
-        row.porcentaje_inoculo || 7.5,
-        row.tiempo_corte_horas || 4.25,
-        row.tiempo_corte_minutos || 255,
-        row.tiempo_corte_horas || 4.25,
-        row.tiempo_corte_minutos || 255,
-        0,
-        'EN_CURSO',
-        JSON.stringify(lecturasIniciales),
-        row.diagnostico || 'Ensayo preservado desde historial',
-        row.creado_en,
-        row.creado_en
-      );
-    }
-  }
-} catch (e) {
-  // Ignorar si ya fueron migradas
-}
+// Nota: Las simulaciones What-If (predicciones_historial) NO se migran automáticamente a ensayos_laboratorio
+// para evitar contaminar los lotes experimentales activos del laboratorio.
 
 /**
  * Guarda una simulación o predicción realizada en el historial
@@ -431,7 +396,7 @@ function insertarMuestrasFeedback(muestras, usuarioAuth = null) {
   if (!Array.isArray(muestras) || muestras.length === 0) return 0;
 
   const insert = db.prepare(`
-    INSERT INTO dataset_feedback (
+    INSERT OR REPLACE INTO dataset_feedback (
       lote_id,
       temperatura_incubacion_c,
       porcentaje_inoculo,
@@ -448,6 +413,7 @@ function insertarMuestrasFeedback(muestras, usuarioAuth = null) {
 
   const creadoEn = new Date().toISOString();
   let contador = 0;
+  const muestrasValidas = [];
 
   for (const m of muestras) {
     const ph = Number(m.phReal !== undefined ? m.phReal : m.ph);
@@ -455,12 +421,12 @@ function insertarMuestrasFeedback(muestras, usuarioAuth = null) {
     const inocPct = Number(m.porcentajeInoculo || m.porcentaje_inoculo || 7.5);
     const tMin = Number(m.tiempoMinutos !== undefined ? m.tiempoMinutos : (m.tiempo_minutos || 0));
 
-    // Filtro defensivo: Descartar anomalías extremas o NaN
+    // Filtro defensivo alineado con los rangos biológicos y Neon PostgreSQL
     if (
-      Number.isNaN(ph) || ph < 3.5 || ph > 7.5 ||
-      Number.isNaN(tempIncub) || tempIncub < 15 || tempIncub > 55 ||
-      Number.isNaN(inocPct) || inocPct <= 0 || inocPct > 25 ||
-      Number.isNaN(tMin) || tMin < 0 || tMin > 1440
+      Number.isNaN(ph) || ph < 3.8 || ph > 7.8 ||
+      Number.isNaN(tempIncub) || tempIncub < 20 || tempIncub > 52 ||
+      Number.isNaN(inocPct) || inocPct < 0.5 || inocPct > 15 ||
+      Number.isNaN(tMin) || tMin < 0 || tMin > 720
     ) {
       console.warn('[SQLite Feedback] Muestra descartada por anomalía fisicoquímica:', m);
       continue;
@@ -479,18 +445,19 @@ function insertarMuestrasFeedback(muestras, usuarioAuth = null) {
       m.viscosidadFinalReal !== undefined && m.viscosidadFinalReal !== null ? Number(m.viscosidadFinalReal) : null,
       creadoEn
     );
+    muestrasValidas.push(m);
     contador++;
   }
 
   if (contador > 0) {
-    const primerLote = String(muestras[0]?.loteId || muestras[0]?.lote_id || 'LOTE-FEEDBACK').trim();
+    const primerLote = String(muestrasValidas[0]?.loteId || muestrasValidas[0]?.lote_id || 'LOTE-FEEDBACK').trim();
     const muestrasConUsuario = usuarioAuth
-      ? muestras.map((m) => ({
+      ? muestrasValidas.map((m) => ({
           ...m,
-          usuario_email: m.usuario_email || m.usuarioEmail || usuarioAuth.email || null,
-          usuario_id: m.usuario_id || m.usuarioId || usuarioAuth.id || null,
+          usuario_email: usuarioAuth.email || null,
+          usuario_id: usuarioAuth.id || null,
         }))
-      : muestras;
+      : muestrasValidas;
     rastrearSyncNeon(
       sincronizarFeedbackANeon(muestrasConUsuario).catch((err) => {
         console.warn('[SQLite->Neon] Aviso al sincronizar feedback:', err.message);
@@ -531,7 +498,7 @@ function obtenerMuestrasFeedback() {
 }
 
 /**
- * Retorna el conteo de muestras y lotes adicionales aprendidos
+ * Retorna el conteo de muestras y lotes adicionales aprendidos (SQLite local)
  */
 function contarFeedback() {
   const countMuestras = db.prepare(`SELECT COUNT(*) as total FROM dataset_feedback`).get();
@@ -545,6 +512,39 @@ function contarFeedback() {
     muestras_totales: muestrasNuevas,
     lotes_incorporados: lotesNuevos,
   };
+}
+
+/**
+ * Consulta el conteo real de feedback desde Neon PostgreSQL (con fallback a SQLite local)
+ * Garantiza métricas consistentes tras arranques en frío en Vercel Serverless.
+ */
+async function contarFeedbackNeon() {
+  const local = contarFeedback();
+  try {
+    const pool = require('../config/db');
+    if (pool.isNeonConfigured()) {
+      const res = await pool.query(
+        `SELECT COUNT(*)::int AS muestras_nuevas,
+                COUNT(DISTINCT lote_codigo)::int AS lotes_nuevos
+         FROM dataset_retroalimentacion
+         WHERE COALESCE(estado_validacion, 'pendiente') <> 'referencia_oficial'`
+      );
+      if (res && res.rowCount > 0) {
+        const muestrasNuevas = Math.max(local.muestrasNuevas, Number(res.rows[0].muestras_nuevas || 0));
+        const lotesNuevos = Math.max(local.lotesNuevos, Number(res.rows[0].lotes_nuevos || 0));
+        return {
+          muestrasNuevas,
+          lotesNuevos,
+          muestras_totales: muestrasNuevas,
+          lotes_incorporados: lotesNuevos,
+          fuente: 'neon_postgresql',
+        };
+      }
+    }
+  } catch (err) {
+    console.warn('[SQLiteStore] Fallback a conteo SQLite de feedback:', err.message);
+  }
+  return { ...local, fuente: 'sqlite_local' };
 }
 
 /**
@@ -563,10 +563,17 @@ function guardarEnsayoLaboratorio(e) {
   const masaG = Number(e.masaInoculoG || e.masa_inoculo_g || 18.75);
   const volMl = Number(e.volumenMl || e.volumen_ml || 250);
   const pctInoc = Number(e.porcentajeInoculo || e.porcentaje_inoculo || ((masaG / volMl) * 100).toFixed(2));
-  const tCorteIniH = Number(e.tiempoCorteInicialHoras || e.tiempo_corte_inicial_horas || e.tiempoCorteHoras || 4.25);
-  const tCorteIniM = Number(e.tiempoCorteInicialMinutos || e.tiempo_corte_inicial_minutos || e.tiempoCorteMinutos || 255);
-  const tCorteEstH = Number(e.tiempoCorteEstimadoHoras || e.tiempo_corte_estimado_horas || tCorteIniH);
-  const tCorteEstM = Number(e.tiempoCorteEstimadoMinutos || e.tiempo_corte_estimado_minutos || tCorteIniM);
+  const rawIniH = e.tiempoCorteInicialHoras ?? e.tiempo_corte_inicial_horas ?? e.tiempoCorteHoras;
+  const rawIniM = e.tiempoCorteInicialMinutos ?? e.tiempo_corte_inicial_minutos ?? e.tiempoCorteMinutos;
+  const rawEstH = e.tiempoCorteEstimadoHoras ?? e.tiempo_corte_estimado_horas ?? rawIniH;
+  const rawEstM = e.tiempoCorteEstimadoMinutos ?? e.tiempo_corte_estimado_minutos ?? rawIniM;
+  const tCorteIniH = rawIniH !== undefined && rawIniH !== null ? Number(rawIniH) : null;
+  const tCorteIniM = rawIniM !== undefined && rawIniM !== null ? Number(rawIniM) : null;
+  const tCorteEstH = rawEstH !== undefined && rawEstH !== null ? Number(rawEstH) : null;
+  const tCorteEstM = rawEstM !== undefined && rawEstM !== null ? Number(rawEstM) : null;
+  const cantidadAzucarG = e.cantidad_azucar_g !== undefined && e.cantidad_azucar_g !== null
+    ? Number(e.cantidad_azucar_g)
+    : (e.cantidadAzucarG !== undefined && e.cantidadAzucarG !== null ? Number(e.cantidadAzucarG) : null);
   const diffM = Number(e.diferenciaMinutos || e.diferencia_minutos || 0);
   const estado = e.estado || 'EN_CURSO';
 
@@ -604,7 +611,8 @@ function guardarEnsayoLaboratorio(e) {
         diagnostico = ?,
         actualizado_en = ?,
         usuario_email = COALESCE(?, usuario_email),
-        usuario_id = COALESCE(?, usuario_id)
+        usuario_id = COALESCE(?, usuario_id),
+        cantidad_azucar_g = COALESCE(?, cantidad_azucar_g)
       WHERE lote_id = ?
     `).run(
       investigador,
@@ -623,6 +631,7 @@ function guardarEnsayoLaboratorio(e) {
       now,
       usuarioEmail,
       usuarioId,
+      cantidadAzucarG,
       loteId
     );
   } else {
@@ -631,8 +640,8 @@ function guardarEnsayoLaboratorio(e) {
         lote_id, investigador, tipo_sustrato, tipo_azucar, temperatura_c, masa_inoculo_g, volumen_ml,
         porcentaje_inoculo, tiempo_corte_inicial_horas, tiempo_corte_inicial_minutos,
         tiempo_corte_estimado_horas, tiempo_corte_estimado_minutos, diferencia_minutos,
-        estado, lecturas_json, diagnostico, creado_en, actualizado_en, usuario_id, usuario_email
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        estado, lecturas_json, diagnostico, creado_en, actualizado_en, usuario_id, usuario_email, cantidad_azucar_g
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       loteId,
       investigador,
@@ -653,14 +662,12 @@ function guardarEnsayoLaboratorio(e) {
       now,
       now,
       usuarioId,
-      usuarioEmail
+      usuarioEmail,
+      cantidadAzucarG
     );
   }
 
   const resultado = obtenerEnsayoLaboratorio(loteId);
-  sincronizarEnsayoANeon(resultado).catch((err) => {
-    console.warn('[SQLite->Neon] Aviso al sincronizar ensayo:', err.message);
-  });
 
   registrarAuditoriaSQLite({
     usuarioId,
@@ -706,6 +713,7 @@ function listarEnsayosLaboratorio(limite = 100, filtroUsuarioEmail = null) {
       usuario_email: r.usuario_email || 'laboratorio@uleam.edu.ec',
       tipo_sustrato: r.tipo_sustrato,
       tipo_azucar: r.tipo_azucar,
+      cantidad_azucar_g: r.cantidad_azucar_g !== undefined ? r.cantidad_azucar_g : null,
       temperatura_c: r.temperatura_c,
       masa_inoculo_g: r.masa_inoculo_g,
       volumen_ml: r.volumen_ml,
@@ -754,6 +762,7 @@ function obtenerEnsayoLaboratorio(loteId) {
     usuario_email: r.usuario_email || 'laboratorio@uleam.edu.ec',
     tipo_sustrato: r.tipo_sustrato,
     tipo_azucar: r.tipo_azucar,
+    cantidad_azucar_g: r.cantidad_azucar_g !== undefined ? r.cantidad_azucar_g : null,
     temperatura_c: r.temperatura_c,
     masa_inoculo_g: r.masa_inoculo_g,
     volumen_ml: r.volumen_ml,
@@ -831,19 +840,16 @@ function registrarLecturaEnEnsayo(loteId, nuevaLectura, recalibracion = {}) {
     diffM,
     diag,
     now,
-    loteId
+    ensayo.lote_id
   );
 
-  const actualizado = obtenerEnsayoLaboratorio(loteId);
-  sincronizarEnsayoANeon(actualizado).catch((err) => {
-    console.warn('[SQLite->Neon] Aviso al sincronizar lectura:', err.message);
-  });
+  const actualizado = obtenerEnsayoLaboratorio(ensayo.lote_id);
 
   registrarAuditoriaSQLite({
     usuarioEmail: ensayo.usuario_email,
     accion: 'REGISTRAR_LECTURA',
     entidadAfectada: 'lecturas_ensayo',
-    registroAfectadoId: `${loteId}:min_${tMin}`,
+    registroAfectadoId: `${ensayo.lote_id}:min_${tMin}`,
     datosPosteriores: entry,
   });
 
@@ -851,45 +857,48 @@ function registrarLecturaEnEnsayo(loteId, nuevaLectura, recalibracion = {}) {
 }
 
 /**
- * Elimina un ensayo y sus lecturas
+ * Elimina un ensayo y sus lecturas en SQLite local (la sincronización Neon vive en ensayo.repository.js)
  */
 function eliminarEnsayoLaboratorio(loteId) {
-  const previo = obtenerEnsayoLaboratorio(loteId);
-  const info = db.prepare(`DELETE FROM ensayos_laboratorio WHERE lote_id = ?`).run(String(loteId).trim());
+  const cleanLote = String(loteId).trim();
+  const previo = obtenerEnsayoLaboratorio(cleanLote);
+  if (!previo) return false;
+  const info = db.prepare(`DELETE FROM ensayos_laboratorio WHERE lote_id = ?`).run(previo.lote_id);
   if (info.changes > 0) {
     registrarAuditoriaSQLite({
-      usuarioEmail: previo?.usuario_email || null,
+      usuarioEmail: previo.usuario_email || null,
       accion: 'ELIMINAR_ENSAYO',
       entidadAfectada: 'ensayos',
-      registroAfectadoId: String(loteId).trim(),
-      datosAnteriores: previo ? { lote_id: previo.lote_id, estado: previo.estado } : null,
+      registroAfectadoId: previo.lote_id,
+      datosAnteriores: { lote_id: previo.lote_id, estado: previo.estado },
     });
   }
   return info.changes > 0;
 }
 
 /**
- * Finaliza un ensayo experimental en SQLite asignando el estado completado y la viscosidad final medida
+ * Finaliza un ensayo experimental en SQLite local asignando el estado completado y la viscosidad final medida
  * @param {string|number} idOLoteId
- * @param {number} viscosidadFinal
+ * @param {number|null} viscosidadFinal
  */
 function finalizarEnsayoLaboratorioSQLite(idOLoteId, viscosidadFinal) {
   const ahora = new Date().toISOString();
   const idNum = Number(idOLoteId);
   const loteStr = String(idOLoteId).trim();
+  const viscVal = viscosidadFinal !== undefined && viscosidadFinal !== null ? Number(viscosidadFinal) : null;
 
   if (!Number.isNaN(idNum) && idNum > 0) {
     db.prepare(`
       UPDATE ensayos_laboratorio 
-      SET estado = 'completado', viscosidad_final = ?, actualizado_en = ? 
+      SET estado = 'completado', viscosidad_final = COALESCE(?, viscosidad_final), actualizado_en = ? 
       WHERE id = ? OR lote_id = ?
-    `).run(Number(viscosidadFinal), ahora, idNum, loteStr);
+    `).run(viscVal, ahora, idNum, loteStr);
   } else {
     db.prepare(`
       UPDATE ensayos_laboratorio 
-      SET estado = 'completado', viscosidad_final = ?, actualizado_en = ? 
+      SET estado = 'completado', viscosidad_final = COALESCE(?, viscosidad_final), actualizado_en = ? 
       WHERE lote_id = ?
-    `).run(Number(viscosidadFinal), ahora, loteStr);
+    `).run(viscVal, ahora, loteStr);
   }
 
   const finalizado = obtenerEnsayoLaboratorio(idOLoteId);
@@ -898,27 +907,29 @@ function finalizarEnsayoLaboratorioSQLite(idOLoteId, viscosidadFinal) {
     accion: 'FINALIZAR_ENSAYO',
     entidadAfectada: 'ensayos',
     registroAfectadoId: finalizado?.lote_id || loteStr,
-    datosPosteriores: { estado: 'completado', viscosidad_final: Number(viscosidadFinal) },
+    datosPosteriores: { estado: 'completado', viscosidad_final: viscVal },
   });
   return finalizado;
 }
 
 /**
- * Elimina una lectura periódica específica de un ensayo
+ * Elimina una lectura periódica específica de un ensayo en SQLite local
  */
 function eliminarLecturaDeEnsayo(loteId, min) {
   const ensayo = obtenerEnsayoLaboratorio(loteId);
   if (!ensayo) return null;
-  const lecturas = ensayo.lecturas.filter((l) => Number(l.tiempo_minutos) !== Number(min));
+  const minNum = Number(min);
+  const lecturas = ensayo.lecturas.filter((l) => Number(l.tiempo_minutos ?? l.minutos) !== minNum);
   db.prepare(`UPDATE ensayos_laboratorio SET lecturas_json = ?, actualizado_en = ? WHERE lote_id = ?`)
-    .run(JSON.stringify(lecturas), new Date().toISOString(), loteId);
-  const resultado = obtenerEnsayoLaboratorio(loteId);
+    .run(JSON.stringify(lecturas), new Date().toISOString(), ensayo.lote_id);
+  const resultado = obtenerEnsayoLaboratorio(ensayo.lote_id);
+
   registrarAuditoriaSQLite({
     usuarioEmail: ensayo.usuario_email,
     accion: 'ELIMINAR_LECTURA',
     entidadAfectada: 'lecturas_ensayo',
-    registroAfectadoId: `${loteId}:min_${min}`,
-    datosAnteriores: { lote_id: loteId, minuto_eliminado: Number(min) },
+    registroAfectadoId: `${ensayo.lote_id}:min_${minNum}`,
+    datosAnteriores: { lote_id: ensayo.lote_id, minuto_eliminado: minNum },
   });
 
   return resultado;
@@ -1113,9 +1124,6 @@ function registrarIntentoFallidoSQLite(id) {
  */
 function resetearIntentosFallidosSQLite(id) {
   if (!id) return;
-  try {
-    db.exec(`ALTER TABLE usuarios ADD COLUMN ultimo_acceso TEXT DEFAULT NULL`);
-  } catch (_) {}
   db.prepare(`
     UPDATE usuarios 
     SET intentos_fallidos = 0, bloqueado_hasta = NULL, ultimo_acceso = ? 
@@ -1127,9 +1135,6 @@ function resetearIntentosFallidosSQLite(id) {
  * Obtiene el último usuario que inició sesión o se registró en el sistema
  */
 function obtenerUltimoUsuarioActivoSQLite() {
-  try {
-    db.exec(`ALTER TABLE usuarios ADD COLUMN ultimo_acceso TEXT DEFAULT NULL`);
-  } catch (_) {}
   const conAcceso = db.prepare(`
     SELECT id, nombre, apellidos, username, correo, rol
     FROM usuarios
@@ -1181,6 +1186,11 @@ function archivarEnsayoLaboratorioSQLite(idOLoteId) {
   }
 
   const archivado = obtenerEnsayoLaboratorio(idOLoteId);
+  if (archivado) {
+    sincronizarEnsayoANeon(archivado).catch((err) => {
+      console.warn('[SQLite->Neon] Aviso al sincronizar archivado de ensayo:', err.message);
+    });
+  }
   registrarAuditoriaSQLite({
     usuarioEmail: archivado?.usuario_email || null,
     accion: 'ARCHIVAR_ENSAYO',
@@ -1371,7 +1381,7 @@ async function resolverUsuarioUuidNeon(pool, { usuarioEmail, usuarioId, investig
     return { id: null, email: emailClean };
   }
 
-  // 2. Si el nombre del investigador coincide con un usuario real en Neon (preferir cuentas creadas recientemente)
+  // 2. Si el nombre del investigador coincide exactamente con un usuario real en Neon
   if (investigador) {
     const invClean = String(investigador).trim();
     if (invClean && !invClean.toLowerCase().includes('lab.') && !invClean.toLowerCase().includes('uleam')) {
@@ -1379,8 +1389,7 @@ async function resolverUsuarioUuidNeon(pool, { usuarioEmail, usuarioId, investig
         `SELECT id, email FROM usuarios
          WHERE LOWER(TRIM(nombre || ' ' || COALESCE(apellidos, ''))) = LOWER($1)
             OR LOWER(nombre) = LOWER($1)
-            OR LOWER($1) LIKE '%' || LOWER(nombre) || '%'
-         ORDER BY sqlite_id DESC NULLS LAST
+         ORDER BY created_at DESC
          LIMIT 1`,
         [invClean]
       );
@@ -1388,38 +1397,7 @@ async function resolverUsuarioUuidNeon(pool, { usuarioEmail, usuarioId, investig
     }
   }
 
-  // 3. Si tiene usuarioId explícito (> 3)
-  if (usuarioId && Number(usuarioId) > 3) {
-    const r = await pool.query(
-      `SELECT id, email FROM usuarios WHERE sqlite_id = $1 LIMIT 1`,
-      [Number(usuarioId)]
-    );
-    if (r.rowCount > 0) return r.rows[0];
-  }
-
-  // 4. Usar el último usuario real activo en la aplicación
-  const ultimoLocal = obtenerUltimoUsuarioActivoSQLite();
-  if (ultimoLocal && ultimoLocal.correo) {
-    const r = await pool.query(
-      `SELECT id, email FROM usuarios WHERE LOWER(email) = LOWER($1) LIMIT 1`,
-      [ultimoLocal.correo]
-    );
-    if (r.rowCount > 0) return r.rows[0];
-  }
-
-  // 5. Fallback por email si era carlos.delgado@uleam.edu.ec
-  if (emailClean) {
-    const r = await pool.query(
-      `SELECT id, email FROM usuarios WHERE LOWER(email) = LOWER($1) LIMIT 1`,
-      [emailClean]
-    );
-    if (r.rowCount > 0) return r.rows[0];
-  }
-
-  const fallback = await pool.query(
-    `SELECT id, email FROM usuarios ORDER BY sqlite_id DESC NULLS LAST LIMIT 1`
-  );
-  return fallback.rowCount > 0 ? fallback.rows[0] : { id: null, email: usuarioEmail || null };
+  return { id: null, email: emailClean || null };
 }
 
 /**
@@ -1493,10 +1471,10 @@ async function sincronizarEnsayoANeon(trial) {
       Number(trial.porcentaje_inoculo || 7.5),
       Number(trial.masa_inoculo_g || 18.75),
       Number(trial.temperatura_c || 42.0),
-      Number(trial.tiempo_corte_inicial_horas || 4.25),
-      Number(trial.tiempo_corte_inicial_minutos || 255),
-      Number(trial.tiempo_corte_estimado_horas || 4.25),
-      Number(trial.tiempo_corte_estimado_minutos || 255),
+      trial.tiempo_corte_inicial_horas !== undefined && trial.tiempo_corte_inicial_horas !== null ? Number(trial.tiempo_corte_inicial_horas) : null,
+      trial.tiempo_corte_inicial_minutos !== undefined && trial.tiempo_corte_inicial_minutos !== null ? Number(trial.tiempo_corte_inicial_minutos) : null,
+      trial.tiempo_corte_estimado_horas !== undefined && trial.tiempo_corte_estimado_horas !== null ? Number(trial.tiempo_corte_estimado_horas) : null,
+      trial.tiempo_corte_estimado_minutos !== undefined && trial.tiempo_corte_estimado_minutos !== null ? Number(trial.tiempo_corte_estimado_minutos) : null,
       Number(trial.diferencia_minutos || 0),
       trial.viscosidad_final !== undefined && trial.viscosidad_final !== null ? Number(trial.viscosidad_final) : null,
       trial.estado || 'EN_CURSO',
@@ -1581,8 +1559,12 @@ async function sincronizarPrediccionANeon(p) {
       Number(p.porcentajeInoculo || p.porcentaje_inoculo || 7.5),
       Number(p.masaInoculoG || p.masa_inoculo_g || 18.75),
       Number(p.volumenMl || p.volumen_ml || 250),
-      Number(p.tiempoCorteHoras || p.tiempo_corte_horas || 4.25),
-      Number(p.tiempoCorteMinutos || p.tiempo_corte_minutos || 255),
+      p.tiempoCorteHoras !== undefined && p.tiempoCorteHoras !== null
+        ? Number(p.tiempoCorteHoras)
+        : (p.tiempo_corte_horas !== undefined && p.tiempo_corte_horas !== null ? Number(p.tiempo_corte_horas) : null),
+      p.tiempoCorteMinutos !== undefined && p.tiempoCorteMinutos !== null
+        ? Number(p.tiempoCorteMinutos)
+        : (p.tiempo_corte_minutos !== undefined && p.tiempo_corte_minutos !== null ? Number(p.tiempo_corte_minutos) : null),
       Number(p.viscosidadPredichaMpaS || p.viscosidad_predicha_mpas || 2639),
       p.calidadGel || p.calidad_gel || 'ESTANDAR',
       p.diagnostico || '',
@@ -1656,7 +1638,7 @@ async function sincronizarFeedbackANeon(muestras = []) {
     const tempMed = m.temperaturaRealMedida ?? m.temperatura_real_medida ?? m.temperatura ?? tempIncub;
     const brixReal = m.indiceRefraccionReal ?? m.indice_refraccion_real ?? m.indice_refraccion ?? null;
     const viscoReal = m.viscosidadFinalReal ?? m.viscosidad_final_real ?? null;
-    const estadoVal = m.estado_validacion || (loteCodigo.startsWith('LOTE-CHV-4') ? 'referencia_oficial' : 'validado');
+    const estadoVal = m.estado_validacion || (loteCodigo.startsWith('LOTE-CHV-4') ? 'referencia_oficial' : 'pendiente');
 
     await pool.query(
       `INSERT INTO dataset_retroalimentacion (
@@ -1698,8 +1680,6 @@ async function sincronizarTodoANeon() {
   const pool = require('../config/db');
   if (!pool.isNeonConfigured()) return;
 
-  await pool.query(`ALTER TABLE ensayos DROP CONSTRAINT IF EXISTS ensayos_sqlite_id_key;`);
-
   const trials = listarEnsayosLaboratorio(200);
   for (const t of trials) {
     const neonUuid = await sincronizarEnsayoANeon(t);
@@ -1720,7 +1700,7 @@ async function sincronizarTodoANeon() {
   // Sincronizar dataset_retroalimentacion (muestras base + muestras de feedback + lecturas de ensayos de usuarios)
   const { getFlattenedDataset } = require('./dataset');
   const muestrasBase = getFlattenedDataset().map((m) => ({ ...m, estado_validacion: 'referencia_oficial' }));
-  const muestrasFeedback = obtenerMuestrasFeedback().map((m) => ({ ...m, estado_validacion: 'validado' }));
+  const muestrasFeedback = obtenerMuestrasFeedback().map((m) => ({ ...m, estado_validacion: 'pendiente' }));
   const muestrasEnsayosUsuarios = [];
   for (const t of trials) {
     if (!t.es_referencia_cientifica && Array.isArray(t.lecturas)) {
@@ -1737,7 +1717,7 @@ async function sincronizarTodoANeon() {
           temperaturaRealMedida: l.temperatura ?? t.temperatura_c,
           indiceRefraccionReal: l.indice_refraccion ?? null,
           viscosidadFinalReal: t.viscosidad_final ?? null,
-          estado_validacion: 'validado',
+          estado_validacion: 'pendiente',
         });
       }
     }
@@ -1794,6 +1774,7 @@ module.exports = {
   insertarMuestrasFeedback,
   obtenerMuestrasFeedback,
   contarFeedback,
+  contarFeedbackNeon,
   guardarEnsayoLaboratorio,
   listarEnsayosLaboratorio,
   obtenerEnsayoLaboratorio,

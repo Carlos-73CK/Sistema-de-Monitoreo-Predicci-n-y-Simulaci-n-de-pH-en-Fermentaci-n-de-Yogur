@@ -29,7 +29,7 @@ const SUSTRATOS_NEON_VALIDOS = new Set([
   'vaca', 'avena', 'almendra', 'chocho', 'coco', 'soya', 'otra', 'vegetal_chocho', 'vegetal_coco',
 ]);
 const AZUCARES_NEON_VALIDOS = new Set([
-  'lactosa', 'sacarosa', 'glucosa', 'mezcla_sacarosa_glucosa',
+  'lactosa', 'sacarosa', 'glucosa', 'fructosa', 'mezcla_sacarosa_glucosa',
 ]);
 
 function mapSustratoNeon(sustrato = 'vaca') {
@@ -65,6 +65,7 @@ function adaptarEnsayo(trial) {
     tipo_sustrato: trial.tipo_sustrato || trial.tipo_leche || 'vaca',
     tipo_leche: trial.tipo_sustrato || trial.tipo_leche || 'vaca',
     tipo_azucar: trial.tipo_azucar || 'lactosa',
+    cantidad_azucar_g: trial.cantidad_azucar_g !== undefined && trial.cantidad_azucar_g !== null ? Number(trial.cantidad_azucar_g) : null,
     temperatura_c: temp,
     temperatura_incubacion: temp,
     temperatura_objetivo: temp,
@@ -74,10 +75,10 @@ function adaptarEnsayo(trial) {
     masa_solucion_g: masaSol,
     masa_leche: masaSol,
     porcentaje_inoculo: pctInoc,
-    tiempo_corte_inicial_horas: trial.tiempo_corte_inicial_horas ?? 4.25,
-    tiempo_corte_inicial_minutos: trial.tiempo_corte_inicial_minutos ?? 255,
-    tiempo_corte_estimado_horas: trial.tiempo_corte_estimado_horas ?? 4.25,
-    tiempo_corte_estimado_minutos: trial.tiempo_corte_estimado_minutos ?? 255,
+    tiempo_corte_inicial_horas: trial.tiempo_corte_inicial_horas !== undefined ? trial.tiempo_corte_inicial_horas : null,
+    tiempo_corte_inicial_minutos: trial.tiempo_corte_inicial_minutos !== undefined ? trial.tiempo_corte_inicial_minutos : null,
+    tiempo_corte_estimado_horas: trial.tiempo_corte_estimado_horas !== undefined ? trial.tiempo_corte_estimado_horas : null,
+    tiempo_corte_estimado_minutos: trial.tiempo_corte_estimado_minutos !== undefined ? trial.tiempo_corte_estimado_minutos : null,
     diferencia_minutos: trial.diferencia_minutos ?? 0,
     viscosidad_final: visco,
     viscosidad_final_mpas: visco,
@@ -127,7 +128,7 @@ async function listar(filtroEmail = null) {
 
       const pgRes = await pool.query(
         `SELECT e.id, e.codigo, e.nombre_lote, e.usuario_id, e.usuario_email, e.investigador,
-                e.tipo_sustrato, e.tipo_azucar, e.masa_solucion_g, e.volumen_ml,
+                e.tipo_sustrato, e.tipo_azucar, e.cantidad_azucar_g, e.masa_solucion_g, e.volumen_ml,
                 e.porcentaje_inoculo, e.masa_inoculo_g, e.temperatura_incubacion,
                 e.tiempo_corte_inicial_horas, e.tiempo_corte_inicial_minutos,
                 e.tiempo_corte_estimado_horas, e.tiempo_corte_estimado_minutos,
@@ -279,20 +280,21 @@ async function guardar(ensayoData) {
         const resEnsayo = await client.query(
           `INSERT INTO ensayos (
              sqlite_id, codigo, nombre_lote, investigador, usuario_id, usuario_email,
-             tipo_sustrato, tipo_azucar, masa_solucion_g, volumen_ml,
+             tipo_sustrato, tipo_azucar, cantidad_azucar_g, masa_solucion_g, volumen_ml,
              porcentaje_inoculo, masa_inoculo_g, temperatura_incubacion,
              tiempo_corte_inicial_horas, tiempo_corte_inicial_minutos,
              tiempo_corte_estimado_horas, tiempo_corte_estimado_minutos,
              diferencia_minutos, viscosidad_final_mpas, estado,
              es_referencia_cientifica, diagnostico, origen_sincronizacion
            )
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, 'sqlite_local')
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, 'sqlite_local')
            ON CONFLICT (codigo) DO UPDATE SET
              investigador = EXCLUDED.investigador,
              usuario_id = COALESCE(EXCLUDED.usuario_id, ensayos.usuario_id),
              usuario_email = COALESCE(EXCLUDED.usuario_email, ensayos.usuario_email),
              tipo_sustrato = EXCLUDED.tipo_sustrato,
              tipo_azucar = EXCLUDED.tipo_azucar,
+             cantidad_azucar_g = COALESCE(EXCLUDED.cantidad_azucar_g, ensayos.cantidad_azucar_g),
              masa_solucion_g = EXCLUDED.masa_solucion_g,
              volumen_ml = EXCLUDED.volumen_ml,
              porcentaje_inoculo = EXCLUDED.porcentaje_inoculo,
@@ -316,6 +318,9 @@ async function guardar(ensayoData) {
             trialLocal.usuario_email,
             sustratoNeon,
             azucarNeon,
+            trialLocal.cantidad_azucar_g !== undefined && trialLocal.cantidad_azucar_g !== null
+              ? Number(trialLocal.cantidad_azucar_g)
+              : null,
             trialLocal.volumen_ml,
             trialLocal.volumen_ml,
             trialLocal.porcentaje_inoculo,

@@ -80,7 +80,7 @@ CREATE TABLE catalogo_sustratos (
     CONSTRAINT chk_catalogo_sustrato_origen
         CHECK (origen IN ('animal_bovino', 'vegetal', 'mixto', 'otro')),
     CONSTRAINT chk_catalogo_sustrato_ph
-        CHECK (ph_inicial_tipico BETWEEN 3.80 AND 7.20 AND ph_corte_esperado BETWEEN 3.80 AND 7.20)
+        CHECK (ph_inicial_tipico BETWEEN 3.80 AND 7.80 AND ph_corte_esperado BETWEEN 3.80 AND 7.80)
 );
 
 COMMENT ON TABLE catalogo_sustratos IS 'Catálogo fisicoquímico de matrices lácteas y vegetales soportadas por PrediYogur (Vaca, Avena, Almendra, Chocho, Coco, Soya, Otra).';
@@ -159,6 +159,7 @@ CREATE TABLE ensayos (
     tipo_leche VARCHAR(50) GENERATED ALWAYS AS (tipo_sustrato) STORED,
     marca_sustrato VARCHAR(120) NULL,
     tipo_azucar VARCHAR(50) NOT NULL DEFAULT 'lactosa',
+    cantidad_azucar_g NUMERIC(6,2) DEFAULT NULL,
     ratio_glucosa NUMERIC(4, 2) NOT NULL DEFAULT 0.50,
     masa_solucion_g NUMERIC(8, 2) NOT NULL DEFAULT 250.00,
     volumen_ml NUMERIC(8, 2) NOT NULL DEFAULT 250.00,
@@ -206,7 +207,7 @@ CREATE TABLE ensayos (
         CHECK (tipo_sustrato IN ('vaca', 'avena', 'almendra', 'chocho', 'coco', 'soya', 'otra', 'vegetal_chocho', 'vegetal_coco')),
 
     CONSTRAINT chk_ensayo_tipo_azucar
-        CHECK (tipo_azucar IN ('lactosa', 'sacarosa', 'glucosa', 'mezcla_sacarosa_glucosa')),
+        CHECK (tipo_azucar IN ('lactosa', 'sacarosa', 'glucosa', 'fructosa', 'mezcla_sacarosa_glucosa', 'otro') OR LENGTH(BTRIM(tipo_azucar)) BETWEEN 1 AND 50),
 
     CONSTRAINT chk_ensayo_ratio_glucosa
         CHECK (ratio_glucosa BETWEEN 0.00 AND 1.00),
@@ -227,16 +228,16 @@ CREATE TABLE ensayos (
         CHECK (es_excepcional = TRUE OR (temperatura_incubacion BETWEEN 20.0 AND 52.0)),
 
     CONSTRAINT chk_ensayo_ph_inicial
-        CHECK (es_excepcional = TRUE OR (ph_inicial BETWEEN 3.80 AND 7.20)),
+        CHECK (es_excepcional = TRUE OR (ph_inicial BETWEEN 3.80 AND 7.80)),
 
     CONSTRAINT chk_ensayo_ph_objetivo
-        CHECK (es_excepcional = TRUE OR (ph_objetivo BETWEEN 3.80 AND 7.20)),
+        CHECK (es_excepcional = TRUE OR (ph_objetivo BETWEEN 3.80 AND 7.80)),
 
     CONSTRAINT chk_ensayo_viscosidad_final
         CHECK (viscosidad_final_mpas IS NULL OR es_excepcional = TRUE OR (viscosidad_final_mpas BETWEEN 50.00 AND 5500.00)),
 
     CONSTRAINT chk_ensayo_brix_final
-        CHECK (indice_refraccion_final_brix IS NULL OR es_excepcional = TRUE OR (indice_refraccion_final_brix BETWEEN 3.00 AND 18.00)),
+        CHECK (indice_refraccion_final_brix IS NULL OR es_excepcional = TRUE OR (indice_refraccion_final_brix BETWEEN 3.00 AND 22.00)),
 
     CONSTRAINT chk_ensayo_estado
         CHECK (estado IN ('en_preparacion', 'en_ejecucion', 'en_proceso', 'EN_CURSO', 'finalizado', 'completado', 'archivado', 'cancelado'))
@@ -316,13 +317,13 @@ CREATE TABLE lecturas_ensayo (
         CHECK (es_excepcional = TRUE OR (tiempo_minutos BETWEEN 0 AND 720)),
 
     CONSTRAINT chk_lectura_ph_rango
-        CHECK (es_excepcional = TRUE OR (ph BETWEEN 3.80 AND 7.20)),
+        CHECK (es_excepcional = TRUE OR (ph BETWEEN 3.80 AND 7.80)),
 
     CONSTRAINT chk_lectura_temperatura_rango
         CHECK (es_excepcional = TRUE OR (temperatura BETWEEN 20.0 AND 52.0)),
 
     CONSTRAINT chk_lectura_brix_rango
-        CHECK (indice_refraccion_brix IS NULL OR es_excepcional = TRUE OR (indice_refraccion_brix BETWEEN 3.00 AND 18.00))
+        CHECK (indice_refraccion_brix IS NULL OR es_excepcional = TRUE OR (indice_refraccion_brix BETWEEN 3.00 AND 22.00))
 );
 
 COMMENT ON TABLE lecturas_ensayo IS 'Serie temporal de mediciones experimentales de laboratorio (pH, temperatura de baño y grados Brix) vinculadas a cada ensayo.';
@@ -340,6 +341,7 @@ CREATE TABLE predicciones (
     modelo_utilizado VARCHAR(100) NOT NULL DEFAULT 'Hill Sigmoidal + IDW (Calibración ULEAM)',
     tipo_sustrato VARCHAR(50) NOT NULL DEFAULT 'vaca',
     tipo_azucar VARCHAR(50) NOT NULL DEFAULT 'lactosa',
+    cantidad_azucar_g NUMERIC(6,2) DEFAULT NULL,
     ph_inicial NUMERIC(4, 2) NOT NULL DEFAULT 6.25,
     ph_final_estimado NUMERIC(4, 2) NOT NULL DEFAULT 4.50,
     temperatura_c NUMERIC(4, 1) NOT NULL,
@@ -371,7 +373,7 @@ CREATE TABLE predicciones (
         ON UPDATE CASCADE,
 
     CONSTRAINT chk_prediccion_ph
-        CHECK (ph_inicial BETWEEN 3.80 AND 7.20 AND ph_final_estimado BETWEEN 3.80 AND 7.20),
+        CHECK (ph_inicial BETWEEN 3.80 AND 7.80 AND ph_final_estimado BETWEEN 3.80 AND 7.80),
 
     CONSTRAINT chk_prediccion_temperatura
         CHECK (temperatura_c BETWEEN 20.0 AND 52.0),
@@ -440,10 +442,10 @@ CREATE TABLE dataset_retroalimentacion (
         CHECK (tiempo_minutos BETWEEN 0 AND 720),
 
     CONSTRAINT chk_feedback_ph_real
-        CHECK (ph_real BETWEEN 3.80 AND 7.20),
+        CHECK (ph_real BETWEEN 3.80 AND 7.80),
 
     CONSTRAINT chk_feedback_brix_real
-        CHECK (indice_refraccion_real IS NULL OR (indice_refraccion_real BETWEEN 3.00 AND 18.00)),
+        CHECK (indice_refraccion_real IS NULL OR (indice_refraccion_real BETWEEN 3.00 AND 22.00)),
 
     CONSTRAINT chk_feedback_viscosidad_real
         CHECK (viscosidad_final_real IS NULL OR (viscosidad_final_real BETWEEN 50.00 AND 5500.00))

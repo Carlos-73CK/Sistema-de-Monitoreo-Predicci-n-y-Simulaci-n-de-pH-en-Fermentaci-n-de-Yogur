@@ -64,20 +64,22 @@ function isNeonConfigured() {
  * Construye la configuración del Pool de PostgreSQL / Neon a partir de las variables de entorno
  */
 function buildPoolConfig() {
-  const max = parseInt(process.env.DB_POOL_MAX, 10) || 10;
+  const defaultMax = process.env.VERCEL ? 3 : 10;
+  const max = parseInt(process.env.DB_POOL_MAX, 10) || defaultMax;
   const idleTimeoutMillis = parseInt(process.env.DB_IDLE_TIMEOUT, 10) || 30000;
   const connectionTimeoutMillis = parseInt(process.env.DB_CONNECTION_TIMEOUT, 10) || 10000;
 
   const databaseUrl = process.env.DATABASE_URL;
   const usarUrl = Boolean(databaseUrl && !esValorPlaceholder(databaseUrl));
-  const host = process.env.DB_HOST || 'ep-small-salad-bdlzp55d-pooler.c-8.us-east-2.aws.neon.tech';
+  const host = process.env.DB_HOST || 'localhost';
 
   const requiereSsl =
     String(process.env.DB_SSL).toLowerCase() === 'true' ||
-    (usarUrl && (databaseUrl.includes('sslmode=require') || databaseUrl.includes('neon.tech'))) ||
+    (usarUrl && (databaseUrl.includes('sslmode=require') || databaseUrl.includes('sslmode=verify-full') || databaseUrl.includes('neon.tech'))) ||
     host.includes('neon.tech');
 
-  const sslConfig = requiereSsl ? { rejectUnauthorized: false } : false;
+  const rejectUnauthorized = String(process.env.DB_SSL_REJECT_UNAUTHORIZED).toLowerCase() !== 'false';
+  const sslConfig = requiereSsl ? { rejectUnauthorized } : false;
 
   if (usarUrl) {
     return {
@@ -197,7 +199,22 @@ async function withTransaction(callback) {
     throw err;
   }
 
-  const client = await pool.connect();
+  if (!estadoConexion.disponible && Date.now() - estadoConexion.ultimaVerificacionMs < REINTENTO_COOLDOWN_MS) {
+    const err = new Error('Neon PostgreSQL en periodo de enfriamiento temporal; usando SQLite.');
+    err.code = 'NEON_COOLDOWN';
+    throw err;
+  }
+
+  let client;
+  try {
+    client = await pool.connect();
+  } catch (connErr) {
+    estadoConexion.disponible = false;
+    estadoConexion.ultimaVerificacionMs = Date.now();
+    estadoConexion.ultimoError = connErr.message;
+    throw connErr;
+  }
+
   try {
     await client.query('BEGIN');
     const resultado = await callback(client);
@@ -209,6 +226,11 @@ async function withTransaction(callback) {
       await client.query('ROLLBACK');
     } catch (rbErr) {
       console.error('❌ [Neon PostgreSQL] Error al ejecutar ROLLBACK:', rbErr.message);
+    }
+    if (/connect|timeout|authentication|ENOTFOUND|ECONNREFUSED/i.test(err.message)) {
+      estadoConexion.disponible = false;
+      estadoConexion.ultimaVerificacionMs = Date.now();
+      estadoConexion.ultimoError = err.message;
     }
     console.warn(`⚠️ [Neon PostgreSQL] Transacción revertida: ${err.message}`);
     throw err;
@@ -277,7 +299,7 @@ async function probarConexionNeon() {
 function obtenerEstadoConexion() {
   return {
     proveedor: 'Neon Serverless PostgreSQL',
-    hostReferencia: process.env.DB_HOST || 'ep-small-salad-bdlzp55d-pooler.c-8.us-east-2.aws.neon.tech',
+    hostReferencia: process.env.DB_HOST || (process.env.DATABASE_URL ? 'configurado_via_DATABASE_URL' : 'no_configurado'),
     baseDatos: process.env.DB_NAME || 'neondb',
     usuario: process.env.DB_USER || 'neondb_owner',
     sslActivo: Boolean(poolConfig.ssl),

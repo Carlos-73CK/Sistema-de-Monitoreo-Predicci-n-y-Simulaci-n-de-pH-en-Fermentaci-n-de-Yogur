@@ -25,7 +25,7 @@ SELECT
     ROUND(AVG(e.tiempo_corte_estimado_horas) FILTER (WHERE e.deleted_at IS NULL), 2) AS promedio_tiempo_corte_horas
 FROM usuarios u
 LEFT JOIN ensayos e
-    ON (u.id = e.usuario_id OR LOWER(u.email) = LOWER(e.usuario_email))
+    ON (e.usuario_id = u.id OR (e.usuario_id IS NULL AND LOWER(u.email) = LOWER(e.usuario_email)))
 GROUP BY u.id, u.nombre, u.apellidos, u.email, u.rol;
 
 COMMENT ON VIEW vw_resumen_ensayos_usuario IS 'Consolida indicadores estadísticos de lotes, temperatura, tiempo de corte y viscosidad por cada investigador.';
@@ -172,5 +172,20 @@ LEFT JOIN usuarios u ON u.id = a.usuario_id
 ORDER BY a.fecha_evento DESC;
 
 COMMENT ON VIEW vw_auditoria_operaciones_recientes IS 'Bitácora cronológica de auditoría sobre inicios de sesión, ensayos, lecturas, predicciones y exportaciones.';
+
+-- =============================================================================
+-- 7. VISTA: Estado de Sincronización Híbrida SQLite <-> Neon PostgreSQL
+-- =============================================================================
+CREATE OR REPLACE VIEW vw_estado_sincronizacion_hibrida AS
+SELECT
+    entidad,
+    estado,
+    COUNT(*) AS total_eventos,
+    MAX(sincronizado_en) AS ultima_sincronizacion
+FROM sincronizacion_historial
+GROUP BY entidad, estado
+ORDER BY entidad ASC, estado ASC;
+
+COMMENT ON VIEW vw_estado_sincronizacion_hibrida IS 'Resumen operativo del estado de sincronización híbrida entre SQLite local y Neon PostgreSQL.';
 
 COMMIT;
