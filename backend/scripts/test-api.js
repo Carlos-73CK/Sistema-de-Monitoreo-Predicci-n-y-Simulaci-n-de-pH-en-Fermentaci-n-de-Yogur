@@ -864,6 +864,72 @@ async function runTests() {
       assert.strictEqual(fbRes.status, 403, `POST /api/ai/feedback como estudiante debe responder 403 (obtenido: ${fbRes.status})`);
     });
 
+    // --- TEST 15.4: Roles académicos en registro, 1-clic JWT (/auth/perfil) y ensayos con Fructosa ---
+    await testCase('Roles académicos en registro (bloquea admin, permite investigador), perfil JWT y lote con fructosa', async () => {
+      // 1. Bloquear auto-asignación de rol admin en registro público
+      const adminReg = await fetch(`${baseUrl}/api/v1/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          nombres: 'Intento Admin',
+          apellidos: 'No Permitido',
+          username: `badadmin.${timestampTest}`,
+          email: `badadmin.${timestampTest}@uleam.edu.ec`,
+          password: 'PasswordSegura2026.Uleam',
+          confirmPassword: 'PasswordSegura2026.Uleam',
+          rol: 'admin',
+          aceptaTerminos: true,
+        }),
+      });
+      assert.strictEqual(adminReg.status, 400, 'Intentar registrarse como admin debe devolver 400');
+
+      // 2. Permitir registro como docente/investigador y validar sesión 1-clic mediante GET /api/v1/auth/perfil
+      const docReg = await fetch(`${baseUrl}/api/v1/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          nombres: 'Docente Investigador',
+          apellidos: 'ULEAM Prueba',
+          username: `doc.${timestampTest}`,
+          email: `investigador.doc.${timestampTest}@uleam.edu.ec`,
+          password: 'PasswordSegura2026.Uleam',
+          confirmPassword: 'PasswordSegura2026.Uleam',
+          rol: 'docente',
+          aceptaTerminos: true,
+        }),
+      });
+      assert.strictEqual(docReg.status, 201);
+      const docBody = await docReg.json();
+      assert.strictEqual(docBody.data.user.rol, 'docente');
+
+      const perfilRes = await fetch(`${baseUrl}/api/v1/auth/perfil`, {
+        headers: { Authorization: `Bearer ${docBody.data.token}` },
+      });
+      assert.strictEqual(perfilRes.status, 200);
+      const perfilBody = await perfilRes.json();
+      assert.strictEqual(perfilBody.data.user.rol, 'docente');
+
+      // 3. Crear ensayo con tipo_azucar = 'fructosa' y cantidad_azucar_g decimal
+      const frucLoteId = `LOTE-TEST-SUITE-FRUC-${timestampTest}`;
+      const frucRes = await fetch(`${baseUrl}/api/ai/trials`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${docBody.data.token}`,
+        },
+        body: JSON.stringify({
+          lote_id: frucLoteId,
+          tipo_sustrato: 'avena',
+          tipo_azucar: 'fructosa',
+          cantidad_azucar_g: 2.1,
+          temperatura_c: 42.0,
+          masa_inoculo_g: 18.75,
+          volumen_ml: 250,
+        }),
+      });
+      assert.strictEqual(frucRes.status, 201, `Crear ensayo con fructosa debe devolver 201 (obtenido: ${frucRes.status})`);
+    });
+
     // --- TEST 16: Verificación de Entregables SQL de Neon PostgreSQL ---
     await testCase('Verificar existencia e integridad de neon_schema.sql, neon_seeds.sql, neon_views.sql y NEON_SETUP.md', async () => {
       const fs = require('fs');

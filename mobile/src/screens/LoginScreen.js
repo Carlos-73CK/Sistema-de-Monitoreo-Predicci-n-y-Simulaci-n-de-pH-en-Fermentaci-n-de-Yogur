@@ -85,10 +85,31 @@ export default function LoginScreen({ navigation }) {
     }, 900);
   };
 
-  const quickFillEmail = (userId) => {
-    setIdentificador(userId);
-    setPassword('');
-    setErrorMsg('');
+  const handleQuickLogin = async (prof) => {
+    if (!prof?.email || cargando) return;
+    try {
+      setCargando(true);
+      setErrorMsg('');
+      const resumed = await authService.resumeSavedProfile(prof.email);
+      if (resumed.ok && resumed.token) {
+        await login(resumed.token, resumed.user, true);
+        return;
+      }
+      if (resumed.updatedProfiles) {
+        setSavedProfiles(resumed.updatedProfiles);
+      }
+      setIdentificador(prof.email);
+      setPassword('');
+      mostrarErrorLogin(
+        'ℹ️ Ingrese su contraseña una vez para reactivar el inicio con un solo clic en este dispositivo.'
+      );
+    } catch (err) {
+      setIdentificador(prof.email);
+      setPassword('');
+      mostrarErrorLogin('⚠️ No se pudo validar la sesión rápida con el servidor. Ingrese su contraseña.');
+    } finally {
+      setCargando(false);
+    }
   };
 
   const doLogin = async (overrideId, overridePassword, skipSaveFlag = false) => {
@@ -106,13 +127,18 @@ export default function LoginScreen({ navigation }) {
 
       const res = await authService.login(idToUse, passToUse);
       if (res && res.data) {
-        if (!skipSaveFlag && recordarUnClic) {
+        const cleanEmail = String(res.data.user?.email || idToUse).trim().toLowerCase();
+        const yaEstabaGuardada = savedProfiles.some(
+          (p) => String(p.email || '').trim().toLowerCase() === cleanEmail
+        );
+        if (!skipSaveFlag && (recordarUnClic || yaEstabaGuardada)) {
           const updated = await authService.saveRememberedProfile({
             nombre: res.data.user?.nombre,
             apellidos: res.data.user?.apellidos,
             username: res.data.user?.username,
             email: res.data.user?.email || idToUse,
             rol: res.data.user?.rol || 'investigador',
+            sessionToken: res.data.token,
           });
           setSavedProfiles(updated);
         }
@@ -192,19 +218,19 @@ export default function LoginScreen({ navigation }) {
             </Pressable>
           </View>
 
-          {/* Cuentas recordadas en este dispositivo (autocompletado seguro sin contraseña guardada) */}
+          {/* Cuentas recordadas localmente por el usuario en este dispositivo (inicio 1 clic con JWT, sin contraseña en texto plano) */}
           {savedProfiles.length > 0 && (
             <View style={styles.quickAccessCard}>
               <View style={styles.qaHeaderRow}>
                 <ScientificIcon name="spark" size={14} color="#0369A1" style={{ marginRight: 6 }} />
-                <Text style={styles.quickAccessTitle}>Cuentas recordadas en este dispositivo (autocompletar):</Text>
+                <Text style={styles.quickAccessTitle}>Iniciar con un solo clic (en este dispositivo):</Text>
               </View>
               <View style={styles.quickButtonsCol}>
                 {savedProfiles.map((prof) => (
                   <View key={prof.email} style={styles.savedAccountRow}>
                     <Pressable
                       style={[styles.quickButton, { flex: 1 }]}
-                      onPress={() => quickFillEmail(prof.email)}
+                      onPress={() => handleQuickLogin(prof)}
                       disabled={cargando}
                     >
                       <ScientificIcon name="user" size={15} color="#0369A1" style={{ marginRight: 8 }} />
@@ -229,48 +255,6 @@ export default function LoginScreen({ navigation }) {
               </View>
             </View>
           )}
-
-          {/* Tarjeta de Correos Institucionales de Referencia (sin contraseñas embebidas) */}
-          <View style={styles.quickAccessCard}>
-            <View style={styles.qaHeaderRow}>
-              <ScientificIcon name="spark" size={14} color="#0369A1" style={{ marginRight: 6 }} />
-              <Text style={styles.quickAccessTitle}>Correos de Laboratorio (autocompletar usuario):</Text>
-            </View>
-            <View style={styles.quickButtonsCol}>
-              <Pressable
-                style={styles.quickButton}
-                onPress={() => quickFillEmail('dr.santacruz@uleam.edu.ec')}
-                disabled={cargando}
-              >
-                <ScientificIcon name="microscope" size={15} color="#0369A1" style={{ marginRight: 8 }} />
-                <Text style={styles.quickButtonText}>
-                  Dr. Stalin Santacruz — dr.santacruz@uleam.edu.ec
-                </Text>
-              </Pressable>
-
-              <Pressable
-                style={styles.quickButton}
-                onPress={() => quickFillEmail('carlos.delgado@uleam.edu.ec')}
-                disabled={cargando}
-              >
-                <ScientificIcon name="user" size={15} color="#0369A1" style={{ marginRight: 8 }} />
-                <Text style={styles.quickButtonText}>
-                  Carlos Delgado — carlos.delgado@uleam.edu.ec
-                </Text>
-              </Pressable>
-
-              <Pressable
-                style={styles.quickButton}
-                onPress={() => quickFillEmail('estudiante@uleam.edu.ec')}
-                disabled={cargando}
-              >
-                <ScientificIcon name="dna" size={15} color="#0369A1" style={{ marginRight: 8 }} />
-                <Text style={styles.quickButtonText}>
-                  Estudiante ULEAM — estudiante@uleam.edu.ec
-                </Text>
-              </Pressable>
-            </View>
-          </View>
 
           {/* Tarjeta del Formulario */}
           <View style={styles.formCard}>
@@ -348,7 +332,7 @@ export default function LoginScreen({ navigation }) {
                 ) : null}
               </View>
               <Text style={styles.oneClickOptInText}>
-                Recordar mi correo en este dispositivo (autocompletado seguro, sin guardar contraseña)
+                Recordar para iniciar con un solo clic (solo en este dispositivo)
               </Text>
             </Pressable>
 

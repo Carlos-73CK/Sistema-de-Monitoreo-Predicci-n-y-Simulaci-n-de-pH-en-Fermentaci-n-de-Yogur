@@ -106,7 +106,7 @@ api.interceptors.request.use(
         config.baseURL = customUrl.trim();
       }
       const token = inMemoryAuthToken || (await storage.getItem('@prediyogur_token'));
-      if (token) {
+      if (token && !config.headers?.Authorization) {
         config.headers.Authorization = `Bearer ${token}`;
       }
     } catch (error) {
@@ -124,7 +124,7 @@ api.interceptors.response.use(
     const status = error?.response?.status;
     const reqUrl = String(error?.config?.url || '');
     const esLoginORegistro = reqUrl.includes('/auth/login') || reqUrl.includes('/auth/register');
-    if (status === 401 && !esLoginORegistro) {
+    if (status === 401 && !esLoginORegistro && !error?.config?.skipAuthRedirect) {
       console.warn('[API] Sesión no autorizada o expirada (401). Cerrando sesión local.');
       inMemoryAuthToken = null;
       if (unauthorizedHandler) {

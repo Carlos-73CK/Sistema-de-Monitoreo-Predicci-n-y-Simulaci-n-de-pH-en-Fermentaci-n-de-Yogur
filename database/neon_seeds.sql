@@ -52,6 +52,7 @@ VALUES
     ('lactosa', 'Lactosa nativa láctea', 'disacarido', 1.0000, 1.0000, 1.0000, 'Disacárido nativo de la leche bovina hidrolizado por beta-galactosidasa en glucosa y galactosa.'),
     ('sacarosa', 'Sacarosa comercial', 'disacarido', 1.0200, 0.9800, 1.0200, 'Disacárido que requiere hidrólisis enzimática previa por invertasa (beta-fructofuranosidasa).'),
     ('glucosa', 'D-Glucosa (Dextrosa libre)', 'monosacarido', 0.9500, 1.0800, 0.9500, 'Hexosa libremente disponible para glucólisis homoláctica directa (vía Embden-Meyerhof-Parnas) sin demora hidrolítica.'),
+    ('fructosa', 'D-Fructosa (Levulosa)', 'monosacarido', 0.9700, 1.0400, 0.9700, 'Monosacárido cetónico incorporado a la vía Embden-Meyerhof-Parnas mediante fructoquinasa/PTS sin hidrólisis previa.'),
     ('mezcla_sacarosa_glucosa', 'Mezcla bimodal Sacarosa + Glucosa', 'mezcla', 0.9850, 1.0400, 0.9850, 'Ponderación cinética entre hexosas libres (arranque inmediato y mayor Vmax) y disacáridos (fase exponencial sostenida).')
 ON CONFLICT (codigo) DO UPDATE SET
     nombre = EXCLUDED.nombre,

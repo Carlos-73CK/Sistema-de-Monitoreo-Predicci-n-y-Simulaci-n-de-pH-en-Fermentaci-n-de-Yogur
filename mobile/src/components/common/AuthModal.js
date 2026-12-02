@@ -42,6 +42,7 @@ export default function AuthModal({ visible, initialTab, onClose }) {
   const [regApellidos, setRegApellidos] = useState('');
   const [regUsername, setRegUsername] = useState('');
   const [regEmail, setRegEmail] = useState('');
+  const [regRol, setRegRol] = useState('estudiante');
   const [regPassword, setRegPassword] = useState('');
   const [regConfirmPassword, setRegConfirmPassword] = useState('');
   const [regAceptaTerminos, setRegAceptaTerminos] = useState(false);
@@ -66,11 +67,33 @@ export default function AuthModal({ visible, initialTab, onClose }) {
     setSavedProfiles(actualizados);
   };
 
-  // Autocompletado seguro de correo para cuentas recordadas localmente (sin contraseñas almacenadas)
-  const handleQuickFillEmail = (email) => {
-    setLoginEmail(email);
-    setLoginPassword('');
-    setLoginError('');
+  // Inicio rápido con 1 clic validando el JWT almacenado localmente (sin contraseñas guardadas)
+  const handleQuickLogin = async (prof) => {
+    if (!prof?.email || loginLoading) return;
+    try {
+      setLoginLoading(true);
+      setLoginError('');
+      const resumed = await authService.resumeSavedProfile(prof.email);
+      if (resumed.ok && resumed.token) {
+        await login(resumed.token, resumed.user, true);
+        if (onClose) onClose();
+        return;
+      }
+      if (resumed.updatedProfiles) {
+        setSavedProfiles(resumed.updatedProfiles);
+      }
+      setLoginEmail(prof.email);
+      setLoginPassword('');
+      setLoginError('ℹ️ Ingrese su contraseña una vez para reactivar el inicio con un solo clic.');
+      scrollToTop(modalScrollRef);
+    } catch (_) {
+      setLoginEmail(prof.email);
+      setLoginPassword('');
+      setLoginError('⚠️ No se pudo validar la sesión rápida. Ingrese su contraseña.');
+      scrollToTop(modalScrollRef);
+    } finally {
+      setLoginLoading(false);
+    }
   };
 
   useEffect(() => {
@@ -95,13 +118,18 @@ export default function AuthModal({ visible, initialTab, onClose }) {
 
       const res = await authService.login(email, pass);
       if (res && res.data) {
-        if (!skipSaveFlag && loginRememberOneClick) {
+        const cleanEmail = String(res.data.user?.email || email).trim().toLowerCase();
+        const yaEstabaGuardada = savedProfiles.some(
+          (p) => String(p.email || '').trim().toLowerCase() === cleanEmail
+        );
+        if (!skipSaveFlag && (loginRememberOneClick || yaEstabaGuardada)) {
           const updated = await authService.saveRememberedProfile({
             nombre: res.data.user?.nombre,
             apellidos: res.data.user?.apellidos,
             username: res.data.user?.username,
             email: res.data.user?.email || email,
             rol: res.data.user?.rol || 'investigador',
+            sessionToken: res.data.token,
           });
           setSavedProfiles(updated);
         }
@@ -184,7 +212,7 @@ export default function AuthModal({ visible, initialTab, onClose }) {
         email,
         password,
         confirmPassword: confirm,
-        rol: 'estudiante',
+        rol: regRol,
         aceptaTerminos: true,
       });
 
@@ -195,7 +223,8 @@ export default function AuthModal({ visible, initialTab, onClose }) {
             apellidos: res.data.user?.apellidos || apellidos,
             username: res.data.user?.username || username,
             email: res.data.user?.email || email,
-            rol: res.data.user?.rol || 'estudiante',
+            rol: res.data.user?.rol || regRol,
+            sessionToken: res.data.token,
           });
           setSavedProfiles(updated);
         }
@@ -380,7 +409,7 @@ export default function AuthModal({ visible, initialTab, onClose }) {
                     <View style={styles.qaHeaderRow}>
                       <ScientificIcon name="spark" size={14} color="#0369A1" style={{ marginRight: 6 }} />
                       <Text style={styles.quickAccountsTitle}>
-                        Cuentas recordadas en este dispositivo (autocompletar):
+                        Iniciar con un solo clic (en este dispositivo):
                       </Text>
                     </View>
                     <View style={styles.quickChipsRow}>
@@ -388,7 +417,8 @@ export default function AuthModal({ visible, initialTab, onClose }) {
                         <View key={prof.email} style={styles.savedChipRow}>
                           <Pressable
                             style={[styles.quickChip, { flex: 1 }]}
-                            onPress={() => handleQuickFillEmail(prof.email)}
+                            onPress={() => handleQuickLogin(prof)}
+                            disabled={loginLoading}
                           >
                             <ScientificIcon name="user" size={14} color="#0369A1" style={{ marginRight: 6 }} />
                             <View style={{ flex: 1 }}>
@@ -473,7 +503,7 @@ export default function AuthModal({ visible, initialTab, onClose }) {
                     {loginRememberOneClick ? <ScientificIcon name="check" size={11} color="#FFFFFF" /> : null}
                   </View>
                   <Text style={styles.oneClickLabel}>
-                    Recordar correo en este dispositivo (autocompletado rápido)
+                    Recordar para iniciar con un solo clic (en este dispositivo)
                   </Text>
                 </Pressable>
 
@@ -555,10 +585,25 @@ export default function AuthModal({ visible, initialTab, onClose }) {
                   />
                 </View>
 
-                <View style={styles.roleInfoBox}>
-                  <Text style={styles.roleInfoText}>
-                    🎓 Rol asignado: Estudiante / Tesista (los roles docentes o investigadores se habilitan por administración).
-                  </Text>
+                <View style={styles.inputGroup}>
+                  <Text style={styles.inputLabel}>Rol académico en el laboratorio</Text>
+                  <View style={styles.rolesRow}>
+                    {[
+                      { id: 'estudiante', label: '🎓 Estudiante' },
+                      { id: 'investigador', label: '🔬 Investigador' },
+                      { id: 'docente', label: '👨‍🏫 Docente' },
+                    ].map((op) => (
+                      <Pressable
+                        key={op.id}
+                        style={[styles.rolePill, regRol === op.id && styles.rolePillActive]}
+                        onPress={() => setRegRol(op.id)}
+                      >
+                        <Text style={[styles.rolePillText, regRol === op.id && styles.rolePillTextActive]}>
+                          {op.label}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </View>
                 </View>
 
                 <View style={styles.inputGroup}>
@@ -614,7 +659,7 @@ export default function AuthModal({ visible, initialTab, onClose }) {
                     {regRememberOneClick ? <ScientificIcon name="check" size={11} color="#FFFFFF" /> : null}
                   </View>
                   <Text style={styles.oneClickLabel}>
-                    Recordar correo en este dispositivo (autocompletado rápido)
+                    Recordar para iniciar con un solo clic (en este dispositivo)
                   </Text>
                 </Pressable>
 

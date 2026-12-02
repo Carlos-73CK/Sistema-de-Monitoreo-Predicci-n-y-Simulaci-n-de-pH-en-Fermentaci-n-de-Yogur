@@ -26,6 +26,7 @@ export default function RegistroScreen({ navigation }) {
   const [apellidos, setApellidos] = useState('');
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
+  const [rol, setRol] = useState('estudiante');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -98,7 +99,7 @@ export default function RegistroScreen({ navigation }) {
         email: cleanEmail,
         password,
         confirmPassword,
-        rol: 'estudiante',
+        rol,
         aceptaTerminos: true,
       });
 
@@ -109,7 +110,8 @@ export default function RegistroScreen({ navigation }) {
             apellidos: res.data.user?.apellidos || cleanApellidos,
             username: res.data.user?.username || cleanUsername,
             email: res.data.user?.email || cleanEmail,
-            rol: res.data.user?.rol || 'estudiante',
+            rol: res.data.user?.rol || rol,
+            sessionToken: res.data.token,
           });
         }
         setSuccessMsg(`¡Bienvenido(a) ${cleanNombres}! Cuenta creada exitosamente.`);
@@ -236,17 +238,26 @@ export default function RegistroScreen({ navigation }) {
             />
           </View>
 
-          {/* Información de Rol */}
+          {/* Selector de Rol Académico (sin privilegios administrativos) */}
           <View style={styles.inputGroup}>
-            <Text style={styles.label}>Rol asignado en el laboratorio</Text>
-            <View style={[styles.rolePill, styles.rolePillActive, { paddingHorizontal: 12, paddingVertical: 10 }]}>
-              <Text style={[styles.roleText, styles.roleTextActive]}>
-                🎓 Estudiante / Tesista ULEAM
-              </Text>
+            <Text style={styles.label}>Rol académico en el laboratorio</Text>
+            <View style={styles.rolesRow}>
+              {[
+                { id: 'estudiante', label: '🎓 Estudiante' },
+                { id: 'investigador', label: '🔬 Investigador' },
+                { id: 'docente', label: '👨‍🏫 Docente' },
+              ].map((op) => (
+                <Pressable
+                  key={op.id}
+                  style={[styles.rolePill, rol === op.id && styles.rolePillActive]}
+                  onPress={() => setRol(op.id)}
+                >
+                  <Text style={[styles.roleText, rol === op.id && styles.roleTextActive]}>
+                    {op.label}
+                  </Text>
+                </Pressable>
+              ))}
             </View>
-            <Text style={{ fontSize: 11, color: '#64748B', marginTop: 4 }}>
-              Los roles de Docente o Investigador son asignados por la administración del laboratorio.
-            </Text>
           </View>
 
           {/* Contraseña */}
@@ -321,7 +332,7 @@ export default function RegistroScreen({ navigation }) {
             </View>
             <View style={{ flex: 1 }}>
               <Text style={styles.rememberDeviceTitle}>
-                Recordar correo en este dispositivo (autocompletado rápido)
+                Recordar para iniciar con un solo clic
               </Text>
               <Text style={styles.rememberDeviceHint}>
                 Se guarda únicamente de forma local en este dispositivo o navegador (no se comparte en la red).

@@ -298,6 +298,87 @@ try {
   db.exec(`ALTER TABLE predicciones_historial ADD COLUMN investigador TEXT DEFAULT 'Lab. ULEAM'`);
 } catch (e) {}
 
+// Migración sin pérdida para bases SQLite existentes que aún conservaban NOT NULL en tiempo_corte_*
+try {
+  const colsEnsayos = db.prepare(`PRAGMA table_info(ensayos_laboratorio)`).all();
+  if (colsEnsayos.some((c) => c.name === 'tiempo_corte_inicial_horas' && Number(c.notnull) === 1)) {
+    db.exec(`
+      BEGIN TRANSACTION;
+      CREATE TABLE ensayos_laboratorio_v2 (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        lote_id TEXT UNIQUE NOT NULL,
+        investigador TEXT NOT NULL,
+        tipo_sustrato TEXT NOT NULL DEFAULT 'vaca',
+        tipo_azucar TEXT NOT NULL DEFAULT 'sacarosa',
+        temperatura_c REAL NOT NULL,
+        masa_inoculo_g REAL NOT NULL,
+        volumen_ml REAL NOT NULL,
+        porcentaje_inoculo REAL NOT NULL,
+        tiempo_corte_inicial_horas REAL,
+        tiempo_corte_inicial_minutos INTEGER,
+        tiempo_corte_estimado_horas REAL,
+        tiempo_corte_estimado_minutos INTEGER,
+        diferencia_minutos INTEGER DEFAULT 0,
+        estado TEXT DEFAULT 'EN_CURSO',
+        lecturas_json TEXT NOT NULL DEFAULT '[]',
+        diagnostico TEXT,
+        creado_en TEXT NOT NULL,
+        actualizado_en TEXT NOT NULL,
+        usuario_id INTEGER DEFAULT 1,
+        usuario_email TEXT DEFAULT 'laboratorio@uleam.edu.ec',
+        viscosidad_final REAL DEFAULT NULL,
+        es_referencia_cientifica INTEGER DEFAULT 0,
+        parametro_t50 REAL DEFAULT NULL,
+        parametro_gamma REAL DEFAULT NULL,
+        brix_final REAL DEFAULT NULL,
+        cantidad_azucar_g REAL DEFAULT NULL
+      );
+    `);
+    const targetCols = new Set(db.prepare(`PRAGMA table_info(ensayos_laboratorio_v2)`).all().map((c) => c.name));
+    const sharedCols = colsEnsayos.map((c) => c.name).filter((n) => targetCols.has(n)).join(', ');
+    db.exec(`
+      INSERT INTO ensayos_laboratorio_v2 (${sharedCols}) SELECT ${sharedCols} FROM ensayos_laboratorio;
+      DROP TABLE ensayos_laboratorio;
+      ALTER TABLE ensayos_laboratorio_v2 RENAME TO ensayos_laboratorio;
+      COMMIT;
+    `);
+  }
+
+  const colsPred = db.prepare(`PRAGMA table_info(predicciones_historial)`).all();
+  if (colsPred.some((c) => c.name === 'tiempo_corte_horas' && Number(c.notnull) === 1)) {
+    db.exec(`
+      BEGIN TRANSACTION;
+      CREATE TABLE predicciones_historial_v2 (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        lote_id TEXT DEFAULT 'LOTE-DEFAULT',
+        investigador TEXT DEFAULT 'Lab. ULEAM',
+        tipo_sustrato TEXT NOT NULL,
+        temperatura_c REAL NOT NULL,
+        masa_inoculo_g REAL NOT NULL,
+        volumen_ml REAL NOT NULL,
+        porcentaje_inoculo REAL NOT NULL,
+        tiempo_corte_horas REAL,
+        tiempo_corte_minutos INTEGER,
+        viscosidad_predicha_mpas REAL NOT NULL,
+        calidad_gel TEXT,
+        diagnostico TEXT,
+        creado_en TEXT NOT NULL
+      );
+    `);
+    const targetPredCols = new Set(db.prepare(`PRAGMA table_info(predicciones_historial_v2)`).all().map((c) => c.name));
+    const sharedPredCols = colsPred.map((c) => c.name).filter((n) => targetPredCols.has(n)).join(', ');
+    db.exec(`
+      INSERT INTO predicciones_historial_v2 (${sharedPredCols}) SELECT ${sharedPredCols} FROM predicciones_historial;
+      DROP TABLE predicciones_historial;
+      ALTER TABLE predicciones_historial_v2 RENAME TO predicciones_historial;
+      COMMIT;
+    `);
+  }
+} catch (migErr) {
+  try { db.exec('ROLLBACK;'); } catch (_) {}
+  console.warn('[SQLite] Aviso al migrar nulabilidad de tiempo_corte:', migErr.message);
+}
+
 // Nota: Las simulaciones What-If (predicciones_historial) NO se migran automáticamente a ensayos_laboratorio
 // para evitar contaminar los lotes experimentales activos del laboratorio.
 

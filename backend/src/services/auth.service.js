@@ -190,12 +190,13 @@ async function registrarUsuario(datos = {}) {
     errores.push('Debe aceptar el aviso de privacidad y términos correspondientes (LOPDP Ecuador).');
   }
 
-  // 8. Control de Roles (OWASP A01): Todo autorregistro público inicia con privilegio mínimo ('estudiante')
+  // 8. Control de Roles (OWASP A01): Prohibir privilegios administrativos en registro público; permitir roles académicos ULEAM
   const rolSolicitado = String(rol || 'estudiante').trim().toLowerCase();
   if (rolSolicitado.includes('admin')) {
     errores.push('No está permitido asignarse privilegios administrativos en el registro.');
   }
-  const rolFinal = 'estudiante';
+  const rolesAcademicosValidos = ['estudiante', 'investigador', 'docente'];
+  const rolFinal = rolesAcademicosValidos.includes(rolSolicitado) ? rolSolicitado : 'estudiante';
 
   if (errores.length > 0) {
     const error = new Error(errores[0]);

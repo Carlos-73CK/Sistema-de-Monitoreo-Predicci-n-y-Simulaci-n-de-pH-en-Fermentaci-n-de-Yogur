@@ -121,24 +121,72 @@ export const authService = {
   },
 
   /**
-   * Guarda localmente solo metadatos de perfil (correo/nombre/rol) sin contraseña para autocompletado seguro
+   * Guarda localmente metadatos de perfil y su JWT firmado (nunca la contraseña) para inicio con 1 clic en este dispositivo
    */
-  saveRememberedProfile: async ({ nombre, apellidos = '', username = '', email, rol = 'investigador' }) => {
+  saveRememberedProfile: async ({
+    nombre,
+    apellidos = '',
+    username = '',
+    email,
+    rol = 'investigador',
+    sessionToken = null,
+  }) => {
     if (!email) return [];
     const cleanEmail = String(email).trim().toLowerCase();
     const actual = await authService.getSavedProfiles();
+    const existente = actual.find((p) => String(p.email || '').toLowerCase() === cleanEmail);
     const filtrados = actual.filter((p) => String(p.email || '').toLowerCase() !== cleanEmail);
     const nuevo = {
-      nombre: nombre || cleanEmail.split('@')[0],
-      apellidos,
-      username,
+      nombre: nombre || existente?.nombre || cleanEmail.split('@')[0],
+      apellidos: apellidos || existente?.apellidos || '',
+      username: username || existente?.username || '',
       email: cleanEmail,
-      rol,
+      rol: rol || existente?.rol || 'investigador',
+      sessionToken: sessionToken || existente?.sessionToken || null,
       guardadoEn: new Date().toISOString(),
     };
     const lista = [nuevo, ...filtrados].slice(0, 8);
     await storage.setItem(SAVED_PROFILES_KEY, JSON.stringify(lista));
     return lista;
+  },
+
+  /**
+   * Reanuda una sesión con 1 clic validando el JWT almacenado localmente contra /auth/perfil (sin guardar contraseñas)
+   */
+  resumeSavedProfile: async (email) => {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const actual = await authService.getSavedProfiles();
+    const perfil = actual.find((p) => String(p.email || '').toLowerCase() === cleanEmail);
+    if (!perfil || !perfil.sessionToken) {
+      return { ok: false, reason: 'NO_TOKEN', profile: perfil || null };
+    }
+    try {
+      const response = await api.get('/auth/perfil', {
+        headers: { Authorization: `Bearer ${perfil.sessionToken}` },
+        skipAuthRedirect: true,
+      });
+      const verifiedUser = response?.data?.data?.user || {
+        nombre: perfil.nombre,
+        apellidos: perfil.apellidos,
+        username: perfil.username,
+        email: perfil.email,
+        rol: perfil.rol,
+      };
+      return {
+        ok: true,
+        token: perfil.sessionToken,
+        user: verifiedUser,
+      };
+    } catch (error) {
+      if (error?.response?.status === 401) {
+        const actualizados = actual.map((p) =>
+          String(p.email || '').toLowerCase() === cleanEmail ? { ...p, sessionToken: null } : p
+        );
+        await storage.setItem(SAVED_PROFILES_KEY, JSON.stringify(actualizados));
+        return { ok: false, reason: 'EXPIRED', profile: perfil, updatedProfiles: actualizados };
+      }
+      throw error;
+    }
   },
 
   /**

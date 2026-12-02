@@ -43,7 +43,11 @@ const allowedOrigins = (process.env.CORS_ORIGINS || '')
   .filter(Boolean);
 
 const vercelExactOrigins = new Set(
-  [process.env.VERCEL_URL, process.env.VERCEL_PROJECT_PRODUCTION_URL]
+  [
+    process.env.VERCEL_URL,
+    process.env.VERCEL_BRANCH_URL,
+    process.env.VERCEL_PROJECT_PRODUCTION_URL,
+  ]
     .filter(Boolean)
     .map((h) => (h.startsWith('http') ? h : `https://${h}`))
 );
@@ -52,6 +56,9 @@ app.use(
   cors({
     origin: (origin, callback) => {
       if (!origin) return callback(null, true); // Apps móviles nativas / curl / same-origin
+      if (process.env.VERCEL && vercelExactOrigins.has(origin)) {
+        return callback(null, true);
+      }
       if (allowedOrigins.length > 0) {
         return callback(null, allowedOrigins.includes(origin));
       }
@@ -59,9 +66,6 @@ app.use(
         process.env.NODE_ENV !== 'production' &&
         /^https?:\/\/(localhost|127\.0\.0\.1|10\.0\.2\.2|192\.168\.\d+\.\d+)(:\d+)?$/.test(origin)
       ) {
-        return callback(null, true);
-      }
-      if (process.env.VERCEL && vercelExactOrigins.has(origin)) {
         return callback(null, true);
       }
       return callback(null, false);
