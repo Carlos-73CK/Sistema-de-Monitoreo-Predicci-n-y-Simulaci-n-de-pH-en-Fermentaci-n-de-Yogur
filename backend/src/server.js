@@ -1,3 +1,8 @@
+const bufferMod = require('buffer');
+if (!bufferMod.SlowBuffer) {
+  bufferMod.SlowBuffer = bufferMod.Buffer;
+}
+
 require('dotenv').config();
 const app = require('./app');
 const pool = require('./config/db');
