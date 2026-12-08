@@ -3,7 +3,9 @@ import { Platform } from 'react-native';
 import storage from '../utils/storage';
 
 export const API_URL_KEY = '@prediyogur_api_url';
-export const DEFAULT_HOST_IP = '10.0.2.2'; // Emulador Android por defecto (configurable para Wi-Fi en el modal)
+const API_V2_CLOUD_MIGRATED_KEY = '@prediyogur_api_v2_cloud';
+export const DEFAULT_HOST_IP = '10.0.2.2'; // Emulador Android para pruebas locales opcionales
+export const DEFAULT_VERCEL_API_URL = 'https://prediyogur-uleam.vercel.app/api';
 
 const ENV_API_URL =
   typeof process !== 'undefined' && process.env
@@ -12,9 +14,33 @@ const ENV_API_URL =
 
 export const PRODUCTION_API_URL = ENV_API_URL
   ? (ENV_API_URL.endsWith('/api') ? ENV_API_URL : `${ENV_API_URL}/api`)
-  : '';
+  : DEFAULT_VERCEL_API_URL;
 
 let activeBaseUrl = null;
+let v2MigrationPromise = null;
+
+const ensureV2CloudMigration = () => {
+  if (Platform.OS !== 'android') return Promise.resolve();
+  if (!v2MigrationPromise) {
+    v2MigrationPromise = (async () => {
+      try {
+        const migrated = await storage.getItem(API_V2_CLOUD_MIGRATED_KEY);
+        if (!migrated) {
+          const saved = await storage.getItem(API_URL_KEY);
+          if (
+            saved &&
+            /^http:\/\/(192\.168\.|10\.0\.2\.2|localhost|127\.0\.0\.1)/i.test(saved.trim())
+          ) {
+            await storage.removeItem(API_URL_KEY);
+            activeBaseUrl = null;
+          }
+          await storage.setItem(API_V2_CLOUD_MIGRATED_KEY, '1');
+        }
+      } catch (_) {}
+    })();
+  }
+  return v2MigrationPromise;
+};
 let inMemoryAuthToken = null;
 let unauthorizedHandler = null;
 
@@ -64,7 +90,7 @@ export const setCustomBaseUrl = async (newUrl) => {
   } else {
     let clean = newUrl.trim().replace(/\/+$/, '');
     if (!clean.startsWith('http://') && !clean.startsWith('https://')) {
-      clean = 'http://' + clean;
+      clean = clean.includes('.vercel.app') ? 'https://' + clean : 'http://' + clean;
     }
     if (!clean.endsWith('/api')) {
       clean = `${clean}/api`;
@@ -78,6 +104,7 @@ export const setCustomBaseUrl = async (newUrl) => {
 
 export const getSavedBaseUrl = async () => {
   try {
+    await ensureV2CloudMigration();
     const saved = await storage.getItem(API_URL_KEY);
     if (saved && saved.trim()) {
       activeBaseUrl = saved.trim();
@@ -101,9 +128,12 @@ const api = axios.create({
 api.interceptors.request.use(
   async (config) => {
     try {
+      await ensureV2CloudMigration();
       const customUrl = await storage.getItem(API_URL_KEY);
       if (customUrl && customUrl.trim()) {
         config.baseURL = customUrl.trim();
+      } else {
+        config.baseURL = getBaseUrl();
       }
       const token = inMemoryAuthToken || (await storage.getItem('@prediyogur_token'));
       if (token && !config.headers?.Authorization) {

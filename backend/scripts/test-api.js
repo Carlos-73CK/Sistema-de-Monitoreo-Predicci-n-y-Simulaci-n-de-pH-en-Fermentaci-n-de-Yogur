@@ -928,6 +928,50 @@ async function runTests() {
         }),
       });
       assert.strictEqual(frucRes.status, 201, `Crear ensayo con fructosa debe devolver 201 (obtenido: ${frucRes.status})`);
+
+      // 4. Regresión LOTE-CHV-001 / LOTE-CHV-002: tanto estudiante como investigador pueden editar sus propios lotes LOTE-CHV-00x
+      const estReg = await fetch(`${baseUrl}/api/v1/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          nombres: 'Estudiante Lote',
+          apellidos: 'Propio ULEAM',
+          username: `est001.${timestampTest}`,
+          email: `privacidad.est001.${timestampTest}@uleam.edu.ec`,
+          password: 'PasswordSegura2026.Uleam',
+          confirmPassword: 'PasswordSegura2026.Uleam',
+          rol: 'estudiante',
+          aceptaTerminos: true,
+        }),
+      });
+      assert.strictEqual(estReg.status, 201);
+      const estTokenPropio = (await estReg.json()).data.token;
+
+      const create001 = await fetch(`${baseUrl}/api/ai/trials`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${estTokenPropio}` },
+        body: JSON.stringify({
+          lote_id: 'LOTE-CHV-001',
+          temperatura_c: 42.0,
+          masa_inoculo_g: 18.75,
+          volumen_ml: 250,
+        }),
+      });
+      assert.strictEqual(create001.status, 201, 'Estudiante debe poder crear LOTE-CHV-001');
+
+      const read001 = await fetch(`${baseUrl}/api/ai/trials/LOTE-CHV-001/readings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${estTokenPropio}` },
+        body: JSON.stringify({ tiempo_minutos: 30, ph: 6.10, temperatura: 42.0 }),
+      });
+      assert.strictEqual(read001.status, 200, 'Estudiante propietario debe poder registrar lecturas en su LOTE-CHV-001');
+
+      const foreignEdit001 = await fetch(`${baseUrl}/api/ai/trials/LOTE-CHV-001/readings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${docBody.data.token}` },
+        body: JSON.stringify({ tiempo_minutos: 60, ph: 5.80, temperatura: 42.0 }),
+      });
+      assert.strictEqual(foreignEdit001.status, 403, 'Otro usuario (incluso docente/investigador) NO debe poder editar LOTE-CHV-001 ajeno');
     });
 
     // --- TEST 16: Verificación de Entregables SQL de Neon PostgreSQL ---

@@ -479,13 +479,25 @@ export default function EnsayosArchivadosScreen({ route, navigation }) {
               badgeLabel = '⚠️ Alerta Térmica';
             }
 
+            const OFFICIAL_REF_CODES = new Set([
+              'LOTE-CHV-40-2.5',
+              'LOTE-CHV-40-7.5',
+              'LOTE-CHV-42-2.5',
+              'LOTE-CHV-42-7.5',
+              'LOTE-CHV-44-2.5',
+              'LOTE-CHV-44-7.5',
+            ]);
             const userEmailNorm = String(user?.email || '').trim().toLowerCase();
             const itemOwnerNorm = String(item.usuario_email || '').trim().toLowerCase();
             const esReferencia =
               Boolean(item.es_referencia_cientifica) ||
-              String(item.lote_id || '').startsWith('LOTE-CHV-00');
+              OFFICIAL_REF_CODES.has(String(item.lote_id || '').trim());
+            const esUuid = (v) => /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(String(v || ''));
+            const coincideUuid =
+              esUuid(user?.id) && esUuid(item.usuario_id) && String(user.id).toLowerCase() === String(item.usuario_id).toLowerCase();
             const esPropio =
-              !!userEmailNorm && !!itemOwnerNorm && userEmailNorm === itemOwnerNorm && !esReferencia;
+              !esReferencia &&
+              (coincideUuid || (!!userEmailNorm && !!itemOwnerNorm && userEmailNorm === itemOwnerNorm));
 
             return (
               <View key={item.lote_id || item.id} style={styles.ensayoCard}>
@@ -578,6 +590,7 @@ export default function EnsayosArchivadosScreen({ route, navigation }) {
                           lote_id: item.lote_id,
                           usuario_email: item.usuario_email,
                           usuarioEmail: item.usuario_email,
+                          usuario_id: item.usuario_id,
                           es_referencia_cientifica: item.es_referencia_cientifica,
                           investigador: item.investigador,
                           tipoSustrato: item.tipo_sustrato,

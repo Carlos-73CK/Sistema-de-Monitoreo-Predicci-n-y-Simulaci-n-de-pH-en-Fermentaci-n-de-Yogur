@@ -128,7 +128,7 @@ export default function HeaderBar({ navigation, onOpenAuthModal, activeTab = 'Da
                   <View style={styles.brandTitleFlex}>
                     <Text style={styles.brandTitle}>PrediYogur</Text>
                     <View style={styles.brandBadge}>
-                      <Text style={styles.brandBadgeText}>v1.6 · ULEAM</Text>
+                      <Text style={styles.brandBadgeText}>v2.0 · ULEAM</Text>
                     </View>
                   </View>
                   <Text style={styles.scientificSubtitle}>

@@ -51,6 +51,7 @@ export default function MonitoreoScreen({ route, navigation }) {
           lote_id: paramLoteId,
           investigador: paramEnsayo?.investigador || user?.nombre || 'Investigador ULEAM',
           usuario_email: paramEnsayo?.usuario_email || paramEnsayo?.usuarioEmail || null,
+          usuario_id: paramEnsayo?.usuario_id || paramEnsayo?.usuarioId || null,
           tipo_sustrato: paramEnsayo?.tipoSustrato || paramEnsayo?.tipo_sustrato || 'vaca',
           tipo_azucar: paramEnsayo?.tipoAzucar || paramEnsayo?.tipo_azucar || 'lactosa',
           temperatura_c: Number(paramEnsayo?.temperaturaObjetivo || paramEnsayo?.temperatura_c || 42.0),
@@ -104,6 +105,23 @@ export default function MonitoreoScreen({ route, navigation }) {
     const incomingId = incoming?.codigo || incoming?.loteId || incoming?.lote_id || route?.params?.loteId;
     if (incomingId && incomingId !== loteId) {
       setLoteId(incomingId);
+      if (incoming) {
+        setEnsayoInfo({
+          lote_id: incomingId,
+          investigador: incoming.investigador || user?.nombre || 'Investigador ULEAM',
+          usuario_email: incoming.usuario_email || incoming.usuarioEmail || null,
+          usuario_id: incoming.usuario_id || incoming.usuarioId || null,
+          tipo_sustrato: incoming.tipoSustrato || incoming.tipo_sustrato || 'vaca',
+          tipo_azucar: incoming.tipoAzucar || incoming.tipo_azucar || 'lactosa',
+          temperatura_c: Number(incoming.temperaturaObjetivo || incoming.temperatura_c || 42.0),
+          masa_inoculo_g: Number(incoming.masaInoculoG || incoming.masa_inoculo_g || 18.75),
+          volumen_ml: Number(incoming.volumenMl || incoming.volumen_ml || 250),
+          estado: incoming.estado || 'EN_CURSO',
+          es_referencia_cientifica: Boolean(incoming.es_referencia_cientifica),
+          viscosidad_final: incoming.viscosidad_final ?? null,
+          hora_inicio: '08:10',
+        });
+      }
       setCurvaBackend(null);
       setRecalibracionBackend(null);
       setEnsayoFinalizado(false);
@@ -201,6 +219,7 @@ export default function MonitoreoScreen({ route, navigation }) {
           lote_id: data.lote_id || loteId,
           investigador: data.investigador || user?.nombre || 'Investigador ULEAM',
           usuario_email: data.usuario_email || data.usuarioEmail || null,
+          usuario_id: data.usuario_id || data.usuarioId || null,
           tipo_sustrato: data.tipo_sustrato || 'vaca',
           tipo_azucar: data.tipo_azucar || 'lactosa',
           temperatura_c: Number(data.temperatura_c || 42.0),
@@ -411,15 +430,31 @@ export default function MonitoreoScreen({ route, navigation }) {
     return Number(simBase?.viscosidadEstimadaMpaS || 2639);
   }, [ensayoInfo, ensayoFinalizado, viscosidadFinalInput, simBase]);
 
+  const OFFICIAL_REF_CODES = new Set([
+    'LOTE-CHV-40-2.5',
+    'LOTE-CHV-40-7.5',
+    'LOTE-CHV-42-2.5',
+    'LOTE-CHV-42-7.5',
+    'LOTE-CHV-44-2.5',
+    'LOTE-CHV-44-7.5',
+  ]);
   const userEmailNorm = String(user?.email || '').trim().toLowerCase();
   const ownerEmailNorm = String(ensayoInfo?.usuario_email || '').trim().toLowerCase();
   const esReferencia =
     Boolean(ensayoInfo?.es_referencia_cientifica) ||
-    String(loteId || '').startsWith('LOTE-CHV-00');
+    OFFICIAL_REF_CODES.has(String(loteId || '').trim());
+  const esUuid = (v) => /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(String(v || ''));
+  const coincideUuid =
+    esUuid(user?.id) &&
+    esUuid(ensayoInfo?.usuario_id) &&
+    String(user.id).toLowerCase() === String(ensayoInfo.usuario_id).toLowerCase();
+  const esPropio =
+    !esReferencia &&
+    (coincideUuid || (!!userEmailNorm && !!ownerEmailNorm && userEmailNorm === ownerEmailNorm));
   const esOtroInvestigador =
+    !esPropio &&
     !!ownerEmailNorm &&
-    ownerEmailNorm !== 'laboratorio@uleam.edu.ec' &&
-    (!userEmailNorm || ownerEmailNorm !== userEmailNorm);
+    ownerEmailNorm !== 'laboratorio@uleam.edu.ec';
   const esSoloLectura = esReferencia || esOtroInvestigador;
 
   const handleAgregarLectura = async () => {

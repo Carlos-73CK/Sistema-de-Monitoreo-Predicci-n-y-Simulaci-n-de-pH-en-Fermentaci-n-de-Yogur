@@ -404,7 +404,7 @@ export default function LoginScreen({ navigation }) {
                 style={[styles.quickIpBtn, { backgroundColor: '#EFF6FF', borderColor: '#93C5FD' }]}
                 onPress={() => handleSaveServerUrl(null)}
               >
-                <Text style={[styles.quickIpText, { color: '#1D4ED8' }]}>Automático (Actual / Vercel)</Text>
+                <Text style={[styles.quickIpText, { color: '#1D4ED8' }]}>Nube Vercel (Predeterminado)</Text>
               </Pressable>
               <Pressable
                 style={styles.quickIpBtn}

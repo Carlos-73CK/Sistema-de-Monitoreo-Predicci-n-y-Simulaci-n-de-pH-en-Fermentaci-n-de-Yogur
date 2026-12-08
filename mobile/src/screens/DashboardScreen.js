@@ -154,12 +154,17 @@ export default function DashboardScreen({ navigation }) {
           codigo: loteActivo.lote_id,
           loteId: loteActivo.lote_id,
           lote_id: loteActivo.lote_id,
+          usuario_email: loteActivo.usuario_email,
+          usuarioEmail: loteActivo.usuario_email,
+          usuario_id: loteActivo.usuario_id,
+          es_referencia_cientifica: Boolean(loteActivo.es_referencia_cientifica),
           tipoSustrato: loteActivo.tipo_sustrato,
           tipoAzucar: loteActivo.tipo_azucar,
           masaInoculoG: loteActivo.masa_inoculo_g,
           temperaturaObjetivo: loteActivo.temperatura_c,
           volumenMl: loteActivo.volumen_ml,
           investigador: loteActivo.investigador,
+          estado: loteActivo.estado,
         },
       });
     } else {

@@ -1,6 +1,6 @@
 {
   "name": "prediyogur-workspace",
-  "version": "1.6.0",
+  "version": "2.0.0",
   "description": "Monorepo / Espacio de trabajo del Sistema PrediYogur - Cátedra de Química de Alimentos (ULEAM)",
   "engines": {
     "node": ">=22.13.0"

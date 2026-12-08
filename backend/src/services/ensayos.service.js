@@ -94,8 +94,7 @@ function verificarPermisoMutacion(trial, usuarioAuth, accion = 'modificar') {
   const loteCodigo = String(trial.lote_id || trial.codigo || '').trim();
   const esReferencia =
     Boolean(trial.es_referencia_cientifica) ||
-    OFFICIAL_REFERENCE_LOTS.has(loteCodigo) ||
-    loteCodigo.startsWith('LOTE-CHV-00');
+    OFFICIAL_REFERENCE_LOTS.has(loteCodigo);
 
   if (esReferencia) {
     const error = new Error(
@@ -107,7 +106,8 @@ function verificarPermisoMutacion(trial, usuarioAuth, accion = 'modificar') {
   }
 
   const emailAuth = String(usuarioAuth?.email || '').trim().toLowerCase();
-  if (!emailAuth) {
+  const idAuth = usuarioAuth?.id !== undefined && usuarioAuth?.id !== null ? String(usuarioAuth.id).trim() : '';
+  if (!emailAuth && !idAuth) {
     const error = new Error(`Acceso denegado: se requiere autenticación válida para ${accion} este ensayo.`);
     error.statusCode = 401;
     error.errorCode = 'UNAUTHORIZED';
@@ -117,8 +117,9 @@ function verificarPermisoMutacion(trial, usuarioAuth, accion = 'modificar') {
   const rol = String(usuarioAuth?.rol || '').toLowerCase();
   const esAdmin = ['admin', 'administrador'].includes(rol);
   const emailOwner = String(trial.usuario_email || '').trim().toLowerCase();
+  const idOwner = trial.usuario_id !== undefined && trial.usuario_id !== null ? String(trial.usuario_id).trim() : '';
 
-  if (!emailOwner || emailOwner === 'laboratorio@uleam.edu.ec') {
+  if ((!emailOwner || emailOwner === 'laboratorio@uleam.edu.ec') && !idOwner) {
     if (!esAdmin) {
       const error = new Error(`Acceso denegado: solo un administrador puede ${accion} un ensayo institucional sin propietario.`);
       error.statusCode = 403;
@@ -128,7 +129,11 @@ function verificarPermisoMutacion(trial, usuarioAuth, accion = 'modificar') {
     return;
   }
 
-  if (emailAuth !== emailOwner) {
+  const esUuid = (v) => /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(v);
+  const coincideEmail = Boolean(emailAuth && emailOwner && emailAuth === emailOwner);
+  const coincideUuid = Boolean(esUuid(idAuth) && esUuid(idOwner) && idAuth.toLowerCase() === idOwner.toLowerCase());
+
+  if (!coincideEmail && !coincideUuid) {
     const error = new Error(
       `Acceso denegado: solo el autor propietario del ensayo '${loteCodigo}' puede ${accion} este registro.`
     );
