@@ -59,40 +59,40 @@ export default function FooterBar() {
           <View style={styles.membersList}>
             <View style={styles.memberItem}>
               <Text style={styles.memberBullet}>•</Text>
-              <View>
-                <Text style={styles.memberName}>Carlos Delgado</Text>
+              <View style={styles.memberInfo}>
+                <Text style={styles.memberName}>Carlos Alberto Delgado Campuzano</Text>
                 <Text style={styles.memberRole}>Director de Proyecto / Desarrollo Móvil & Universal</Text>
               </View>
             </View>
 
             <View style={styles.memberItem}>
               <Text style={styles.memberBullet}>•</Text>
-              <View>
-                <Text style={styles.memberName}>Alex Patiño</Text>
+              <View style={styles.memberInfo}>
+                <Text style={styles.memberName}>Alex Agustín Patiño Angulo</Text>
                 <Text style={styles.memberRole}>Base de Datos (PostgreSQL & SQLite)</Text>
               </View>
             </View>
 
             <View style={styles.memberItem}>
               <Text style={styles.memberBullet}>•</Text>
-              <View>
-                <Text style={styles.memberName}>Juan Murillo</Text>
+              <View style={styles.memberInfo}>
+                <Text style={styles.memberName}>Juan Manuel Murillo Lozano</Text>
                 <Text style={styles.memberRole}>Arquitectura Backend (Node.js & Express)</Text>
               </View>
             </View>
 
             <View style={styles.memberItem}>
               <Text style={styles.memberBullet}>•</Text>
-              <View>
-                <Text style={styles.memberName}>Jordan Meza</Text>
+              <View style={styles.memberInfo}>
+                <Text style={styles.memberName}>Jordan Alexis Meza Guerrero</Text>
                 <Text style={styles.memberRole}>API REST & Servicios Bioestadísticos</Text>
               </View>
             </View>
 
             <View style={styles.memberItem}>
               <Text style={styles.memberBullet}>•</Text>
-              <View>
-                <Text style={styles.memberName}>Ginger Pérez</Text>
+              <View style={styles.memberInfo}>
+                <Text style={styles.memberName}>Ginger Geomara Pérez Chiquito</Text>
                 <Text style={styles.memberRole}>Frontend & Visualización de Datos Cinéticos</Text>
               </View>
             </View>
@@ -102,6 +102,12 @@ export default function FooterBar() {
             <Text style={styles.advisorLabel}>Dirección Científica y Metodológica:</Text>
             <Text style={styles.advisorName}>Dr. Stalin Gustavo Santacruz Terán</Text>
             <Text style={styles.advisorSub}>Docente Investigador ULEAM</Text>
+          </View>
+
+          <View style={[styles.advisorBox, styles.subjectAdvisorBox]}>
+            <Text style={[styles.advisorLabel, styles.subjectAdvisorLabel]}>Docente de la Asignatura:</Text>
+            <Text style={styles.advisorName}>Ing. Carlos Eduardo Anchundia Betancourt</Text>
+            <Text style={styles.advisorSub}>Docente de Asignatura · ULEAM</Text>
           </View>
         </View>
 
@@ -384,6 +390,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'flex-start',
   },
+  memberInfo: {
+    flex: 1,
+  },
   memberBullet: {
     color: '#EF4444',
     fontSize: 16,
@@ -407,11 +416,18 @@ const styles = StyleSheet.create({
     borderLeftWidth: 3,
     borderLeftColor: '#10B981',
   },
+  subjectAdvisorBox: {
+    marginTop: 10,
+    borderLeftColor: '#38BDF8',
+  },
   advisorLabel: {
     fontSize: 10,
     fontWeight: '600',
     color: '#A7F3D0',
     textTransform: 'uppercase',
+  },
+  subjectAdvisorLabel: {
+    color: '#BAE6FD',
   },
   advisorName: {
     fontSize: 13,

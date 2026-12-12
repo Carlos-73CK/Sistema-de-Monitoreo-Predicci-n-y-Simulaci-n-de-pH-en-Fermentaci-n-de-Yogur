@@ -204,13 +204,13 @@ Desde la carpeta principal del proyecto puedes utilizar los atajos directos:
 
 ## 👥 Equipo de Desarrollo
 
-* **Carlos Delgado:** Director de Proyecto / Coordinación General y Desarrollo Móvil
-* **Alex Patiño:** Base de Datos (PostgreSQL & SQLite)
-* **Juan Murillo:** Backend (Node.js + Express)
-* **Jordan Meza:** API REST e Integraciones
-* **Ginger Pérez:** Frontend y Visualización de Datos
+* **Carlos Alberto Delgado Campuzano:** Director de Proyecto / Coordinación General y Desarrollo Móvil
+* **Alex Agustín Patiño Angulo:** Base de Datos (PostgreSQL & SQLite)
+* **Juan Manuel Murillo Lozano:** Backend (Node.js + Express)
+* **Jordan Alexis Meza Guerrero:** API REST e Integraciones
+* **Ginger Geomara Pérez Chiquito:** Frontend y Visualización de Datos
 
 ---
 
 ## 📄 Licencia y Reconocimientos
-Proyecto de titulación e investigación académica para la **Universidad Laica Eloy Alfaro de Manabí (ULEAM)**, desarrollado bajo la dirección metodológica del **Dr. Stalin Gustavo Santacruz Terán**. Distribuido bajo Licencia ISC.
+Proyecto de titulación e investigación académica para la **Universidad Laica Eloy Alfaro de Manabí (ULEAM)**, desarrollado bajo la dirección científica y metodológica del **Dr. Stalin Gustavo Santacruz Terán** y con la guía del docente de la asignatura **Ing. Carlos Eduardo Anchundia Betancourt**. Distribuido bajo Licencia ISC.
